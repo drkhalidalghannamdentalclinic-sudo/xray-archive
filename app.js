@@ -75,44 +75,12 @@ const XGD = (() => {
     if (r.status !== 206) { ac.abort(); throw new Error("range"); }
     return r.arrayBuffer();
   }
-  /* downloads: several at a time, the NEWEST request first (= what is on the screen now),
-     and a picture that left the screen (another year was picked, the list was scrolled) is skipped */
-  const MAXQ = 10;
   let running = 0; const waiting = [];
-  const skipErr = () => Object.assign(new Error("skip"), {skip: true});
-  function next() { while (running < MAXQ && waiting.length) waiting.pop()(); }
-  function queue(fn, still) {
+  function queue(fn) {   // at most 6 downloads at a time
     return new Promise((ok, bad) => {
-      const go = () => {
-        if (still && !still()) return bad(skipErr());
-        running++; fn().then(ok, bad).finally(() => { running--; next(); });
-      };
-      waiting.push(go); next();
+      const go = () => { running++; fn().then(ok, bad).finally(() => { running--; if (waiting.length) waiting.shift()(); }); };
+      running < 6 ? go() : waiting.push(go);
     });
-  }
-  /* pictures that sit next to each other inside the archive file come in ONE download instead of one each */
-  const GAP = 96 * 1024, SPAN = 2 * 1024 * 1024;
-  let pend = [], pendT = 0;
-  function rangeB(start, len, still) {
-    return new Promise((ok, bad) => {
-      pend.push({start, len, ok, bad, still});
-      if (!pendT) pendT = setTimeout(flush, 20);
-    });
-  }
-  function flush() {
-    pendT = 0;
-    const all = pend.filter(r => !r.still || r.still() || (r.bad(skipErr()), false)).sort((a, b) => a.start - b.start);
-    pend = [];
-    const groups = [];
-    let g = null;
-    for (const r of all) {
-      if (g && r.start - g.end <= GAP && r.start + r.len - g.start <= SPAN) { g.items.push(r); g.end = Math.max(g.end, r.start + r.len); }
-      else { g = {start: r.start, end: r.start + r.len, items: [r]}; groups.push(g); }
-    }
-    for (const g of groups.reverse())   // the queue takes the newest first, so push the first pictures last
-      queue(() => range(S.base, g.start, g.end - 1), () => g.items.some(r => !r.still || r.still())).then(buf => {
-        for (const r of g.items) r.ok(new Blob([buf.slice(r.start - g.start, r.start - g.start + r.len)], {type: "image/webp"}));
-      }, e => g.items.forEach(r => r.bad(e)));
   }
 
   /* ---- small cache of the index (works with no internet) */
@@ -243,30 +211,31 @@ const XGD = (() => {
   const mem = new Map();
   let imgC = null;
   const imgCache = () => imgC || (imgC = (self.caches ? caches.open("xr-img") : Promise.reject()).catch(() => null));
-  async function fetchImg(id, k, still) {
+  async function fetchImg(id, k) {
     const b = S.bimg[id];
     if (b) {
       let [o, l] = k === "t" ? [b[2], b[3]] : [b[0], b[1]];
       if (!l) [o, l] = k === "t" ? [b[0], b[1]] : [b[2], b[3]];
-      return rangeB(S.base0 + o, l, still);
+      const start = S.base0 + o;
+      return new Blob([await queue(() => range(S.base, start, start + l - 1))], {type: "image/webp"});
     }
     const fid = S.files.get(id + "." + k) || S.files.get(id + "." + (k === "t" ? "p" : "t"));
     if (!fid) throw new Error("missing");
-    return queue(async () => (await f(`${API}/${fid}?alt=media`)).blob(), still);
+    return queue(async () => (await f(`${API}/${fid}?alt=media`)).blob());
   }
-  api.url = (id, k, still) => {
+  api.url = (id, k) => {
     const key = id + "." + k;
     let p = mem.get(key);
     if (p) return p;
     p = (async () => {
       const c = await imgCache(), ck = "https://xr.cache/img/" + key;
       const hit = c && await c.match(ck);
-      const blob = hit ? await hit.blob() : await fetchImg(id, k, still);
+      const blob = hit ? await hit.blob() : await fetchImg(id, k);
       if (c && !hit) c.put(ck, new Response(blob, {headers: {"Content-Type": blob.type || "image/webp"}})).catch(() => {});
       return URL.createObjectURL(blob);
     })();
     mem.set(key, p);
-    p.catch(e => { mem.delete(key); if (e && e.auth && !e.skip && api.onAuthLost) api.onAuthLost(); });
+    p.catch(e => { mem.delete(key); if (e && e.auth && api.onAuthLost) api.onAuthLost(); });
     return p;
   };
 
@@ -309,8 +278,9 @@ const num = n => String(n).replace(/\d/g, d => "٠١٢٣٤٥٦٧٨٩"[d]);
 const fmtSize = b => b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB";
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const VER = (D.built || "").replace(/\D/g, "");
-const KIND = {p:"📄", v:"🎞️", a:"🗜️", o:"📎", i:"🖼️"};
-const KIND_NAME = {p:"ملف PDF", v:"فيديو", a:"ملف مضغوط", o:"ملف"};
+const KIND = {p:"📄", v:"🎞️", a:"🗜️", o:"📎", i:"🖼️", l:"🔗"};
+const KIND_NAME = {p:"ملف PDF", v:"فيديو", a:"ملف مضغوط", o:"ملف", l:"لينك أشعة (مقطعية مثلاً)"};
+const linkOf = f => (f[F.t] === "l" && /^https?:\/\//i.test(f[10] || "")) ? f[10] : "";
 const store = {
   get(k, d) { try { const v = localStorage.getItem("xr." + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem("xr." + k, JSON.stringify(v)); } catch (e) {} }
@@ -350,12 +320,7 @@ const gdObs = "IntersectionObserver" in window ? new IntersectionObserver(es => 
 function gdLoad(im) {
   const id = im.dataset.gd; if (!id) return;
   delete im.dataset.gd;
-  im.classList.add("gdl");
-  XGD.url(id, "t", () => im.isConnected).then(u => { im.src = u; im.classList.remove("gdl"); }).catch(e => {
-    im.classList.remove("gdl");
-    if (e && e.skip) { im.dataset.gd = id; return; }   // left the screen before its turn: loads again if it comes back
-    im.alt = "⚠"; im.classList.add("gderr");
-  });
+  XGD.url(id, "t").then(u => { im.src = u; }).catch(() => { im.alt = "⚠"; im.classList.add("gderr"); });
 }
 function hydrate(box) { if (GDON) box.querySelectorAll("img[data-gd]").forEach(im => gdObs ? gdObs.observe(im) : gdLoad(im)); }
 
@@ -603,6 +568,13 @@ function showFile(p, i) {
     }
   } else if (t === "v" && serverOK) {
     setQuality("", ""); vvid.hidden = false; vvid.src = origUrl(f);
+  } else if (t === "l") {   // a link the radiology center sent (CT scan download, online viewer...)
+    setQuality("", "");
+    vother.hidden = false;
+    const u = linkOf(f);
+    vother.innerHTML = `<div class="kind">🔗</div><div>${KIND_NAME.l}</div>` + (u
+      ? `<div class="muted" style="direction:ltr;word-break:break-all;margin:8px 0">${esc(u)}</div><a href="${esc(u)}" target="_blank" rel="noopener noreferrer">فتح اللينك / تحميل الأشعة</a>`
+      : `<div class="muted" style="margin-top:12px">اللينك مش مكتوب صح.</div>`);
   } else {
     setQuality("", "");
     vother.hidden = false;
@@ -791,11 +763,7 @@ function openImport(p) {
   if (xiMode === "in" && window.XImport) window.XImport.open({name: p ? p.n : "", onRebuilt: () => location.reload()});
   else if (xiMode === "tab") window.open(XI_BASE + "/", "xray-import");
   else if (GDON) openMAdd(p);
-  else if (GDCAN && confirm("عشان تضيف أشعة، لازم تدخل بحساب جوجل بتاع العيادة مرة واحدة.\nبعدها الأرشيف هيفتح من جوجل درايف والأشعة الجديدة توصل لوحدها.\n\nتدخل دلوقتي؟"))
-    XGD.auth(true, "#/add" + (p ? "/" + p.i : ""));
 }
-// archive opened from a saved .xrpack file on a web address: the add button still shows, and signs in to Drive first
-const GDCAN = !GDON && XGD.ready;
 /* any device: the display copy goes to the clinic Google Drive, the original stays on the device */
 let maddP = null;
 async function openMAdd(p) {
@@ -836,14 +804,12 @@ const addX = addBtn("addX", "＋ إضافة أشعة", "", document.querySelecto
 const addXp = addBtn("addXp", "＋ أشعة", "إضافة أشعة جديدة للمريض ده", document.querySelector("#patientView .ptitle"));
 if (!document.getElementById("xr-addx-css")) {
   const st = document.createElement("style"); st.id = "xr-addx-css";
-  st.textContent = ".addx{border:0;background:#3b82f6;color:#fff;font-weight:600;border-radius:99px;padding:7px 14px;font-size:.92rem;white-space:nowrap;cursor:pointer}.addx:hover{background:#60a5fa}#listView .bar h1{flex:1}"
-    + ".gdbar{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin:8px 0 2px;padding:8px 12px;border-radius:14px;background:#3d2d0a;border:1px solid #a16207;color:#fde68a;font-size:.92rem;line-height:1.6}"
-    + ".gdbar span{flex:1 1 200px}.gdbar button{border:0;background:#3b82f6;color:#fff;font-weight:700;border-radius:99px;padding:9px 18px;font-size:.95rem;cursor:pointer;white-space:nowrap}.gdbar button:hover{background:#60a5fa}";
+  st.textContent = ".addx{border:0;background:#3b82f6;color:#fff;font-weight:600;border-radius:99px;padding:7px 14px;font-size:.92rem;white-space:nowrap;cursor:pointer}.addx:hover{background:#60a5fa}#listView .bar h1{flex:1}";
   document.head.appendChild(st);
 }
 addX.addEventListener("click", () => openImport(null));
 addXp.addEventListener("click", () => openImport(curP));
-addX.hidden = addXp.hidden = !GDON && !GDCAN;
+addX.hidden = addXp.hidden = !GDON;
 async function probeImport() {
   // only the PC can have the tool; don't make phones knock on 127.0.0.1
   if (!/Windows|Macintosh|Linux x86/.test(navigator.userAgent) || /Android|iPhone|iPad/.test(navigator.userAgent)) return;
@@ -861,7 +827,7 @@ async function probeImport() {
       document.head.appendChild(s);
     }).catch(() => { xiMode = "tab"; });
   }
-  addX.hidden = addXp.hidden = !xiMode && !GDON && !GDCAN;
+  addX.hidden = addXp.hidden = !xiMode && !GDON;
 }
 probeImport();
 setInterval(() => { if (!xiMode && document.visibilityState === "visible") probeImport(); }, 60000);
@@ -896,18 +862,11 @@ if (GDON) {
         location.reload();
       });
     }).catch(() => {});
-} else if (GDCAN && (PK || !EMB)) {
-  // not signed in to Drive yet: say so at the TOP of the page, where everyone sees it
-  const gb = document.createElement("div"); gb.id = "gdbar"; gb.className = "gdbar";
-  const t = document.createElement("span");
-  t.textContent = PK ? "ادخل بحساب جوجل بتاع العيادة عشان تظهر الأشعة الجديدة وتقدر تضيف أشعة."
-    : "ادخل بحساب جوجل بتاع العيادة عشان تظهر الأشعة اللي اتضافت من الموبايل.";
-  const gbtn = document.createElement("button"); gbtn.type = "button"; gbtn.textContent = "دخول بحساب جوجل";
-  gbtn.onclick = () => XGD.auth(true, "#/");
-  gb.append(t, gbtn);
-  document.querySelector("#listView .bar").insertAdjacentElement("afterend", gb);
+} else if (XGD.ready && !EMB && !PK) {
+  footLink("ربط بجوجل درايف (عشان تظهر الأشعة اللي اتضافت من الموبايل)", () => XGD.auth(true));
 }
 if (PK && window.XPACK.saved) {
+  if (XGD.ready) footLink("استخدم جوجل درايف بدل الملف (الأشعة الجديدة توصل لوحدها)", () => XGD.auth(true, "#/"));
   const a = document.createElement("a"); a.href = "#"; a.textContent = " · تغيير ملف الأرشيف";
   a.style.color = "inherit";
   a.onclick = async e => { e.preventDefault(); if (!confirm("تشيل ملف الأرشيف المحفوظ وتختار واحد جديد؟")) return;
@@ -920,7 +879,7 @@ if ((!EMB || PK) && "serviceWorker" in navigator && /^https?:$/.test(location.pr
 }
 
 /* ---------- loader: embedded data, or an archive pack picked by the user ---------- */
-window.XAPP_V = "7";
+window.XAPP_V = "4";
 (async () => {
   const gret = XGD.ready ? XGD.takeReturn() : null;   // coming back from a Google sign-in?
   if (window.XDATA) {

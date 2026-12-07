@@ -46,8 +46,8 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>إرسال أشعة للعيادة</h1>
-  <div class="sub" id="who">عيادة د. خالد الغنام لطب الأسنان</div>
+  <h1>رجاء إضافة الأشعة، وستصل مباشرة لعيادة الدكتور خالد الغنام</h1>
+  <div class="sub">&nbsp;</div>
 
   <div id="bad" class="card hide"><div class="msg err" id="badMsg"></div></div>
 
@@ -56,6 +56,7 @@
       <ol class="steps">
         <li>دوس <b>«اختار الأشعة»</b> واختار صورة الأشعة (ممكن أكتر من صورة لنفس المريض).</li>
         <li>اكتب <b>اسم المريض</b>.</li>
+        <li>لو في أشعة مقطعية أو أشعة ليها لينك، حط اللينك في خانة <b>«لينك الأشعة»</b>.</li>
         <li>دوس <b>«إرسال للعيادة»</b> واستنى لحد ما تظهر علامة ✔.</li>
       </ol>
     </div>
@@ -69,6 +70,11 @@
         <label class="lb" for="name">اسم المريض</label>
         <input id="name" type="text" placeholder="مثال: أحمد محمد علي" maxlength="100">
         <div class="hint">بالعربي أو بالإنجليزي، الاسم بالكامل لو أمكن.</div>
+      </div>
+      <div style="margin-top:14px">
+        <label class="lb" for="link">لينك الأشعة <span style="font-weight:400;color:var(--m)">(لو موجود، زي الأشعة المقطعية)</span></label>
+        <textarea id="link" rows="2" dir="ltr" placeholder="https://..." style="width:100%;font-size:16px;padding:10px;border:2px solid #cfd8e3;border-radius:10px;font-family:inherit;resize:vertical"></textarea>
+        <div class="hint">انسخ اللينك والصقه هنا. ممكن أكتر من لينك، كل لينك في سطر.</div>
       </div>
       <div style="margin-top:14px">
         <label class="lb" for="date">تاريخ الأشعة</label>
@@ -98,7 +104,7 @@
   const EP = "https://script.google.com/macros/s/AKfycbz8HEuvAa_AwyPjWwHpIHgCB-qMFFXEd95KxSY07DczaCJedbP07zmlHMa24TspwhNO_g/exec";
   const MAX = 30 * 1024 * 1024;
   const $ = id => document.getElementById(id);
-  let K = "", picked = [], busy = false;
+  let K = "", picked = [], links = [], busy = false;
 
   // the link carries the center's key after "#": keep it so a bookmark without it still works
   const h = location.hash.replace(/^#/, "").replace(/^k=/, "");
@@ -113,7 +119,6 @@
   $("date").max = today();
   fetch(EP + "?a=ping&k=" + encodeURIComponent(K)).then(r => r.json()).then(j => {
     if (!j.ok) return showBad("اللينك ده مش شغال. اطلب من العيادة لينك جديد.");
-    $("who").textContent = "أهلاً " + j.center + " — الأشعة هتوصل لعيادة د. خالد الغنام على طول";
     $("app").classList.remove("hide");
     hist();
   }).catch(() => {
@@ -195,7 +200,13 @@
     if (busy) return;
     const name = $("name").value.trim().replace(/\s+/g, " ");
     const date = $("date").value || today();
-    if (!picked.length) return err("اختار صورة الأشعة الأول (زرار «اختار الأشعة»).");
+    // links (CT scans...): each one goes to the clinic as a small internet-shortcut file
+    const raw = $("link").value.trim();
+    const urls = [...new Set(raw.split(/\s+/).filter(Boolean).map(u => /^https?:\/\//i.test(u) ? u : (/^[\w-]+(\.[\w-]+)+(\/|$)/.test(u) ? "https://" + u : "")).filter(Boolean))];
+    if (raw && !urls.length) { $("link").focus(); return err("اللينك مش مكتوب صح. انسخه تاني والصقه زي ما هو."); }
+    links = urls.map(u => links.find(l => l.u === u) || {u, uid: "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10), state: "",
+      f: new File(["[InternetShortcut]\r\nURL=" + u + "\r\n"], "لينك الأشعة.url", {type: "text/plain"})});
+    if (!picked.length && !links.length) return err("اختار صورة الأشعة (زرار «اختار الأشعة») أو حط لينك الأشعة.");
     if (!name || name.length < 3) { $("name").focus(); return err("اكتب اسم المريض."); }
     const big = picked.find(p => p.f.size > MAX);
     if (big) return err("الصورة «" + big.f.name + "» كبيرة أوي (أكتر من 30 ميجا). ابعتها بحجم أصغر.");
@@ -205,7 +216,7 @@
     $("sendBtn").textContent = "بيتبعت… استنى";
     $("bar").classList.remove("hide");
     let n = 0, failed = 0;
-    const todo = picked.filter(p => p.state !== "ok");
+    const todo = picked.concat(links).filter(p => p.state !== "ok");
     for (const p of todo) {
       p.state = "go"; draw();
       try {
@@ -225,13 +236,14 @@
     $("sendBtn").textContent = "إرسال للعيادة ✈";
     $("bar").classList.add("hide");
     $("barIn").style.width = "0";
-    const sent = picked.filter(p => p.state === "ok").length;
+    const sent = picked.filter(p => p.state === "ok").length, sentL = links.filter(p => p.state === "ok").length;
     if (failed) {
       draw();
-      return err("في " + failed + " صورة ما وصلتش (غالباً النت). اتأكد إن النت شغال ودوس «إرسال للعيادة» تاني — اللي وصل مش هيتبعت مرتين.");
+      return err("في حاجة ما وصلتش (غالباً النت). اتأكد إن النت شغال ودوس «إرسال للعيادة» تاني — اللي وصل مش هيتبعت مرتين.");
     }
-    addHist(name, sent);
-    $("doneMsg").textContent = "وصلت " + (sent === 1 ? "صورة الأشعة" : sent + " صور أشعة") + " للعيادة باسم: " + name;
+    const what = [sent ? (sent === 1 ? "صورة الأشعة" : sent + " صور أشعة") : "", sentL ? (sentL === 1 ? "لينك الأشعة" : sentL + " لينكات") : ""].filter(Boolean).join(" و");
+    addHist(name, what);
+    $("doneMsg").textContent = "وصل " + what + " للعيادة باسم: " + name;
     $("form").classList.add("hide");
     $("done").classList.remove("hide");
     window.scrollTo(0, 0);
@@ -240,6 +252,8 @@
   $("againBtn").onclick = () => {
     picked.forEach(p => p.url && URL.revokeObjectURL(p.url));
     picked = [];
+    links = [];
+    $("link").value = "";
     $("name").value = "";
     $("date").value = today();
     draw();
@@ -263,7 +277,7 @@
     $("hist").innerHTML = "";
     for (const x of all) {
       const li = document.createElement("li");
-      li.textContent = x.t + " — " + x.n + " (" + x.c + (x.c === 1 ? " صورة" : " صور") + ")";
+      li.textContent = x.t + " — " + x.n + " (" + (typeof x.c === "number" ? x.c + (x.c === 1 ? " صورة" : " صور") : x.c) + ")";
       $("hist").appendChild(li);
     }
   }
