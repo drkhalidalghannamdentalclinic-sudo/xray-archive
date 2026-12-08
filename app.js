@@ -109,7 +109,7 @@ const XGD = (() => {
       root = r[0].id; ls.set("groot", root);
     }
     let kids;
-    try { kids = await list(`'${root}' in parents and trashed=false`, "id,name,modifiedTime,appProperties"); }
+    try { kids = await list(`'${root}' in parents and trashed=false`, "id,name,modifiedTime,appProperties,description"); }
     catch (e) { if (/ 404/.test(e.message)) ls.del("groot"); throw e; }
     const by = v => kids.find(k => k.appProperties && k.appProperties.xr === v);
     const idx = by("index"), imgF = by("img");
@@ -137,7 +137,10 @@ const XGD = (() => {
         try { phone.push(Object.assign(JSON.parse(x.description), {id})); } catch (e) {}
       }
     }
-    const st = {root, imgF: imgF.id, idxKey, baseKey, base: I.base || "", base0, files, phone, at: Date.now()};
+    // X-rays deleted from a phone / tablet, waiting for the clinic PC to remove the original
+    const dels = [];
+    for (const k of kids) if (k.appProperties && k.appProperties.xr === "del") { try { dels.push(JSON.parse(k.description).rel); } catch (e) {} }
+    const st = {root, imgF: imgF.id, idxKey, baseKey, base: I.base || "", base0, files, phone, dels, at: Date.now()};
     const c = await metaCache();
     if (c) c.put(META + "state", new Response(JSON.stringify(st), {headers: {"Content-Type": "application/json"}})).catch(() => {});
     return Object.assign(st, {I, bimg, files: new Map(files)});
@@ -167,8 +170,10 @@ const XGD = (() => {
         if (at < 0) { const lastSame = D.patients.map(q => q.y).lastIndexOf(r.y); at = lastSame >= 0 ? lastSame + 1 : D.patients.findIndex(q => /^\d+$/.test(q.y) && q.y < r.y); }
         at < 0 ? D.patients.push(p) : D.patients.splice(at, 0, p);
       }
-      // [rel, type, size, date, sub, w, h, imageId, hasPreview, addedOnDrive]
-      p.f.push(["📱/" + (r.fn || "صورة.jpg"), "i", r.s || 0, r.d || "", "", r.w || 0, r.h || 0, r.id, 1, 1]);
+      // [rel, type, size, date, sub, w, h, imageId, hasPreview, addedOnDrive, link, dateAdded]
+      const at = r.at ? new Date(r.at) : null, z = n => String(n).padStart(2, "0");
+      const ad = at && !isNaN(at) ? `${at.getFullYear()}-${z(at.getMonth() + 1)}-${z(at.getDate())} ${z(at.getHours())}:${z(at.getMinutes())}` : "";
+      p.f.push(["📱/" + (r.fn || "صورة.jpg"), "i", r.s || 0, r.d || "", "", r.w || 0, r.h || 0, r.id, 1, 1, "", ad]);
       if (!D.years.includes(r.y)) { D.years.push(r.y); D.years.sort((a, b) => (/^\d+$/.test(b) - /^\d+$/.test(a)) || b.localeCompare(a)); }
     }
     return D;
@@ -177,7 +182,14 @@ const XGD = (() => {
   api.ignore = () => (S && S.I && S.I.ignore) || [];
   api.stale = () => !S || !!S.stale;
   api.has = id => !!S && (!!S.bimg[id] || S.files.has(id + ".t") || S.files.has(id + ".p"));
-  const sig = () => S ? [S.idxKey, S.files.length || S.files.size, S.phone.map(r => r.id).join()].join("|") : "";
+  api.dels = () => (S && S.dels) || [];
+  api.requestDelete = async rel => {   // the clinic PC moves the original to its Recycle Bin within a few minutes
+    await f(API + "?fields=id", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
+      name: "delete-request.json", parents: [S.root], appProperties: {xr: "del"},
+      description: JSON.stringify({rel, at: new Date().toISOString(), by: ls.get("gmail", "")})})});
+    if (S.dels) S.dels.push(rel);
+  };
+  const sig = () => S ? [S.idxKey, S.files.length || S.files.size, S.phone.map(r => r.id).join(), (S.dels || []).join()].join("|") : "";
 
   /* start-up: returns false when the page is going to Google for a fresh sign-in */
   api.boot = async (ret, lite) => {
@@ -287,7 +299,8 @@ const store = {
 };
 
 // file record: [rel, type, size, date, sub, w, h, thumbId, hasPreview]
-const F = {rel:0, t:1, s:2, d:3, sub:4, w:5, h:6, th:7, pv:8};
+const F = {rel:0, t:1, s:2, d:3, sub:4, w:5, h:6, th:7, pv:8, ad:11};
+const addedTxt = f => { const a = f[F.ad]; if (!a) return ""; const [d, t] = a.split(" "); const [y, m, dd] = d.split("-"); return num(+dd + "/" + +m + "/" + y) + (t ? " " + num(t) : ""); };
 // Standalone mode: images are embedded inside this very file (window.XIMG = {t:{id:base64}, p:{id:base64}})
 // Pack mode: images live in one big archive file and are read lazily, slice by slice (tiny memory use)
 const PK = window.XPACK || null;
@@ -328,7 +341,20 @@ function hydrate(box) { if (GDON) box.querySelectorAll("img[data-gd]").forEach(i
 let P = D.patients;
 let byId = {};
 let totalFiles = 0;
+/* deleted X-rays disappear at once, before the clinic PC has removed the originals and rebuilt the index */
+const pendingDel = () => { const o = store.get("dels", {}); const now = Date.now(); for (const k in o) if (now - o[k] > 3 * 86400000) delete o[k]; return o; };
 function ingest() {
+  const pend = pendingDel();
+  if (Object.keys(pend).length) {   // already gone from the index (the PC removed it) -> forget it, so the same file can come back
+    const have = new Set(); for (const p of P) for (const f of p.f) have.add(f[F.rel].replace(/#p\d+$/, ""));
+    for (const k in pend) if (!have.has(k)) delete pend[k];
+    store.set("dels", pend);
+  }
+  const gone = new Set([...(GDON ? XGD.dels() : []), ...Object.keys(pend)]);
+  if (gone.size) {
+    for (const p of P) if (p.f.some(f => gone.has(f[F.rel]) || gone.has(f[F.rel].replace(/#p\d+$/, "")))) p.f = p.f.filter(f => !gone.has(f[F.rel]) && !gone.has(f[F.rel].replace(/#p\d+$/, "")));
+    P = D.patients = P.filter(p => p.f.length);
+  }
   byId = {}; totalFiles = 0;
   for (const p of P) {
     byId[p.i] = p;
@@ -457,7 +483,7 @@ function showPatient(p) {
     }
     const t = f[F.t];
     const inner = f[F.th] ? `<img loading="lazy" decoding="async" ${thSrc(f)} alt="">` : `<span class="kind">${KIND[t] || "📎"}</span>`;
-    html += `<button type="button" class="tile" data-i="${i}"><div class="cover">${inner}</div><div class="tn">${f[9] ? "📱 " : ""}${esc(baseName(f))}</div></button>`;
+    html += `<button type="button" class="tile" data-i="${i}"><div class="cover">${inner}</div><div class="tn">${f[9] ? "📱 " : ""}${esc(baseName(f))}</div>${f[F.ad] ? `<div class="tn" style="opacity:.65;font-size:.72rem">اتضافت ${addedTxt(f)}</div>` : ""}</button>`;
   });
   if (open) html += "</div>";
   $("#files").innerHTML = html;
@@ -522,7 +548,7 @@ function showFile(p, i) {
   vIdx = i;
   const f = p.f[i], t = f[F.t], tok = ++loadTok;
   $("#vname").textContent = p.n;
-  $("#vinfo").textContent = `${num(i + 1)}/${num(p.f.length)} · ${f[F.d]} · ${fmtSize(f[F.s])}${f[F.w] ? ` · ${num(f[F.w])}×${num(f[F.h])}` : ""} · ${baseName(f)}`;
+  $("#vinfo").textContent = `${num(i + 1)}/${num(p.f.length)} · ${f[F.d]}${f[F.ad] ? ` · اتضافت ${addedTxt(f)}` : ""} · ${fmtSize(f[F.s])}${f[F.w] ? ` · ${num(f[F.w])}×${num(f[F.h])}` : ""} · ${baseName(f)}`;
   $("#vprev").disabled = i === 0;
   $("#vnext").disabled = i === p.f.length - 1;
   vvid.hidden = true; vvid.pause(); vimg.hidden = true; vother.hidden = true;
@@ -531,7 +557,7 @@ function showFile(p, i) {
   const useOrig = serverOK && state.origOn && t === "i";
   $("#origBtn").classList.toggle("on", state.origOn);
   $("#origBtn").hidden = !serverOK || t === "g" || f[9] === 1;
-  gdDel.hidden = f[9] !== 1;
+  gdDel.hidden = !canDelete(f);
 
   if ((t === "i" || t === "g") && gdImg(f)) {
     resetView(true);
@@ -588,14 +614,41 @@ function showFile(p, i) {
   if (nx && isPic(nx)) { if (gdImg(nx)) XGD.url(nx[F.th], "p").catch(() => {}); else { const im = new Image(); im.src = pvUrl(nx) || thUrl(nx); } }
 }
 const gdDel = document.createElement("button");
-gdDel.type = "button"; gdDel.textContent = "🗑️ حذف"; gdDel.hidden = true; gdDel.title = "حذف الصورة دي (اتضافت من موبايل/تابلت)";
+gdDel.type = "button"; gdDel.textContent = "🗑️ حذف"; gdDel.hidden = true; gdDel.title = "حذف الملف ده من الأرشيف (لو اتضاف غلط)";
 $("#vtools").appendChild(gdDel);
+// a phone-added picture lives only on Drive; anything else is an original on the clinic PC:
+// the import tool on that PC deletes it (to its Recycle Bin), straight away or through a request left on Drive
+const canDelete = f => f[9] === 1 ? GDON : (xiMode === "in" || GDON);
 gdDel.addEventListener("click", async () => {
   const p = curP, f = p && p.f[vIdx];
-  if (!f || f[9] !== 1 || !confirm("تحذف الصورة دي من الأرشيف؟ (هتتشال من كل الأجهزة)")) return;
+  if (!f || !canDelete(f)) return;
+  const pdf = /#p\d+$/.test(f[F.rel]);
+  const what = f[F.t] === "l" ? "اللينك ده" : pdf ? "ملف الـPDF ده كله (كل صفحاته)" : "الصورة دي";
+  const msg = `تحذف ${what} من أرشيف «${p.n}»؟\n\nهيتشال من كل الأجهزة.` +
+    (f[9] === 1 ? "" : "\nالملف الأصلي هيتنقل لسلة المحذوفات (Recycle Bin) على كمبيوتر العيادة، ولو غلطت ترجّعه من هناك.");
+  if (!confirm(msg)) return;
   gdDel.disabled = true;
-  try { await XGD.remove(f[F.th]); closeViewer(); await XGD.poll(); }
-  catch (e) { alert("الحذف ما تمش: " + (e.message || e)); }
+  try {
+    if (f[9] === 1) { await XGD.remove(f[F.th]); }
+    else {
+      const rel = f[F.rel].replace(/#p\d+$/, "");
+      if (xiMode === "in") {
+        const r = await fetch(XI_BASE + "/api/delete", {method: "POST", headers: {"Content-Type": "application/json", "X-XRay": "1"}, body: JSON.stringify({rel})});
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || r.status);
+      } else {
+        if (XGD.minutesLeft() < 2) throw new Error("ادخل بحساب جوجل تاني وجرّب");
+        await XGD.requestDelete(rel);
+      }
+      const o = pendingDel(); o[rel] = Date.now(); store.set("dels", o);
+    }
+    closeViewer();
+    if (GDON) { await XGD.poll(); applyData(); }
+    else {
+      ingest(); renderList(false); footText();
+      if (curP) { const id = curP.i; curP = null; if (byId[id]) showPatient(byId[id]); else location.hash = "#/"; }
+    }
+  } catch (e) { alert("الحذف ما تمش: " + (e.message || e)); }
   gdDel.disabled = false;
 });
 
@@ -758,7 +811,7 @@ const defaultImportBase = "http://127.0.0.1:8766";
 let savedImportBase = store.get("importBase");
 if (savedImportBase === "http://127.0.0.1:8765") savedImportBase = defaultImportBase;
 const XI_BASE = savedImportBase || defaultImportBase;
-let xiMode = "";   // "" = tool not running, "in" = opens inside the app, "tab" = opens the tool's own page
+var xiMode = "";   // (var: the viewer may ask before this line runs) "" = tool not running, "in" = opens inside the app, "tab" = opens the tool's own page
 function openImport(p) {
   if (xiMode === "in" && window.XImport) window.XImport.open({name: p ? p.n : "", onRebuilt: () => location.reload()});
   else if (xiMode === "tab") window.open(XI_BASE + "/", "xray-import");
