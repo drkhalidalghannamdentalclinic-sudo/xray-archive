@@ -138,9 +138,13 @@ const XGD = (() => {
       }
     }
     // X-rays deleted from a phone / tablet, waiting for the clinic PC to remove the original
-    const dels = [];
+    const dels = [], movs = [];
     for (const k of kids) if (k.appProperties && k.appProperties.xr === "del") { try { dels.push(JSON.parse(k.description).rel); } catch (e) {} }
-    const st = {root, imgF: imgF.id, idxKey, baseKey, base: I.base || "", base0, files, phone, dels, at: Date.now()};
+    // ...and X-rays moved to another patient, waiting for the clinic PC to move the original
+    for (const k of kids) if (k.appProperties && k.appProperties.xr === "mv") { try { const j = JSON.parse(k.description); movs.push([j.rel, j.to]); } catch (e) {} }
+    const fpf = by("fp");
+    const st = {root, imgF: imgF.id, idxKey, baseKey, base: I.base || "", base0, files, phone, dels, movs,
+      fpKey: fpf ? "fp:" + fpf.id + ":" + fpf.modifiedTime : "", at: Date.now()};
     const c = await metaCache();
     if (c) c.put(META + "state", new Response(JSON.stringify(st), {headers: {"Content-Type": "application/json"}})).catch(() => {});
     return Object.assign(st, {I, bimg, files: new Map(files)});
@@ -189,7 +193,31 @@ const XGD = (() => {
       description: JSON.stringify({rel, at: new Date().toISOString(), by: ls.get("gmail", "")})})});
     if (S.dels) S.dels.push(rel);
   };
-  const sig = () => S ? [S.idxKey, S.files.length || S.files.size, S.phone.map(r => r.id).join(), (S.dels || []).join()].join("|") : "";
+  api.movs = () => (S && S.movs) || [];
+  api.requestMove = async (rel, to) => {   // the clinic PC moves the original to the other patient's folder
+    await f(API + "?fields=id", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
+      name: "move-request.json", parents: [S.root], appProperties: {xr: "mv"},
+      description: JSON.stringify({rel, to, at: new Date().toISOString(), by: ls.get("gmail", "")})})});
+    if (S.movs) S.movs.push([rel, to]);
+  };
+  api.movePhone = async (id, to) => {        // a phone-added picture: only its record on Drive changes
+    const fid = S.files.get(id + ".p"), r = S.phone.find(x => x.id === id);
+    if (!fid || !r) throw new Error("مش لاقي الصورة على درايف");
+    const rec = Object.assign({}, r, {n: to}); delete rec.id;
+    await f(`${API}/${fid}?fields=id`, {method: "PATCH", headers: {"Content-Type": "application/json"}, body: JSON.stringify({description: JSON.stringify(rec)})});
+    r.n = to;
+  };
+  /* sketches of every archive picture + every phone-added one: finds an X-ray that is already in the archive */
+  api.sketches = async () => {
+    const out = [];
+    if (S && S.fpKey) {
+      const j = await cached(S.fpKey, async () => (await f(`${API}/${S.fpKey.split(":")[1]}?alt=media`)).json()).catch(() => null);
+      if (j && j.s) for (const id in j.s) out.push([id, j.s[id]]);
+    }
+    if (S) for (const r of S.phone) if (r.fp) out.push([r.id, r.fp]);
+    return out;
+  };
+  const sig = () => S ? [S.idxKey, S.files.length || S.files.size, S.phone.map(r => r.id + r.n).join(), (S.dels || []).join(), (S.movs || []).join()].join("|") : "";
 
   /* start-up: returns false when the page is going to Google for a fresh sign-in */
   api.boot = async (ret, lite) => {
@@ -343,6 +371,38 @@ let byId = {};
 let totalFiles = 0;
 /* deleted X-rays disappear at once, before the clinic PC has removed the originals and rebuilt the index */
 const pendingDel = () => { const o = store.get("dels", {}); const now = Date.now(); for (const k in o) if (now - o[k] > 3 * 86400000) delete o[k]; return o; };
+/* moved X-rays show under the new patient at once, before the clinic PC has moved the originals */
+const pendingMov = () => { const o = store.get("movs", {}); const now = Date.now(); for (const k in o) if (now - o[k].at > 3 * 86400000) delete o[k]; return o; };
+function applyMoves() {
+  const pend = pendingMov(), to = new Map();
+  if (Object.keys(pend).length) {   // the PC moved it (the old place is gone from the index) -> forget it
+    const have = new Set(); for (const p of D.patients) for (const f of p.f) have.add(f[F.rel].replace(/#p\d+$/, ""));
+    for (const k in pend) if (!have.has(k)) delete pend[k];
+    store.set("movs", pend);
+  }
+  for (const [rel, n] of (GDON ? XGD.movs() : [])) to.set(rel, n);
+  for (const k in pend) to.set(k, pend[k].n);
+  if (!to.size) return;
+  const pts = D.patients, find = (n, y) => pts.find(q => q.y === y && !q.c && norm(q.n) === norm(n));
+  for (const p of pts.slice()) {
+    const keep = [];
+    for (const f of p.f) {
+      const n = to.get(f[F.rel].replace(/#p\d+$/, ""));
+      if (!n || norm(n) === norm(p.n)) { keep.push(f); continue; }
+      const y = p.y;
+      let q = find(n, y);
+      if (!q) {
+        let h = 0; for (const ch of norm(n) + "|" + y) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+        q = {i: "v" + h.toString(16), y, c: "", n, f: []};
+        const at = pts.findIndex(x => x.y === y && x.n.localeCompare(n, "ar") > 0);
+        at < 0 ? pts.push(q) : pts.splice(at, 0, q);
+      }
+      q.f.push(f);
+    }
+    p.f = keep;
+  }
+  D.patients = pts.filter(p => p.f.length);
+}
 function ingest() {
   const pend = pendingDel();
   if (Object.keys(pend).length) {   // already gone from the index (the PC removed it) -> forget it, so the same file can come back
@@ -355,6 +415,8 @@ function ingest() {
     for (const p of P) if (p.f.some(f => gone.has(f[F.rel]) || gone.has(f[F.rel].replace(/#p\d+$/, "")))) p.f = p.f.filter(f => !gone.has(f[F.rel]) && !gone.has(f[F.rel].replace(/#p\d+$/, "")));
     P = D.patients = P.filter(p => p.f.length);
   }
+  applyMoves();
+  P = D.patients;
   byId = {}; totalFiles = 0;
   for (const p of P) {
     byId[p.i] = p;
@@ -557,7 +619,7 @@ function showFile(p, i) {
   const useOrig = serverOK && state.origOn && t === "i";
   $("#origBtn").classList.toggle("on", state.origOn);
   $("#origBtn").hidden = !serverOK || t === "g" || f[9] === 1;
-  gdDel.hidden = !canDelete(f);
+  gdDel.hidden = gdMove.hidden = !canDelete(f);
 
   if ((t === "i" || t === "g") && gdImg(f)) {
     resetView(true);
@@ -613,9 +675,98 @@ function showFile(p, i) {
   const nx = p.f[i + 1];
   if (nx && isPic(nx)) { if (gdImg(nx)) XGD.url(nx[F.th], "p").catch(() => {}); else { const im = new Image(); im.src = pvUrl(nx) || thUrl(nx); } }
 }
+const gdMove = document.createElement("button");
+gdMove.type = "button"; gdMove.textContent = "📦 نقل"; gdMove.hidden = true; gdMove.title = "نقل الملف ده لمريض تاني (لو اتحط عند مريض غلط)";
 const gdDel = document.createElement("button");
 gdDel.type = "button"; gdDel.textContent = "🗑️ حذف"; gdDel.hidden = true; gdDel.title = "حذف الملف ده من الأرشيف (لو اتضاف غلط)";
+gdMove.style.visibility = gdDel.style.visibility = "visible";   // also on links / PDFs, where the picture tools are hidden
+$("#vtools").appendChild(gdMove);
 $("#vtools").appendChild(gdDel);
+const whatOf = f => f[F.t] === "l" ? "اللينك ده" : /#p\d+$/.test(f[F.rel]) ? "ملف الـPDF ده كله (كل صفحاته)" : f[F.t] === "i" ? "الصورة دي" : "الملف ده";
+function afterChange() {   // refresh the lists after a delete / move
+  if (GDON) { return XGD.poll().then(applyData); }
+  ingest(); renderList(false); footText();
+  if (curP) { const id = curP.i; curP = null; if (byId[id]) showPatient(byId[id]); else location.hash = "#/"; }
+}
+
+/* pick the patient an X-ray really belongs to: an existing one (search) or a new name */
+function moveDialog(p, what) {
+  if (!document.getElementById("xmv-css")) {
+    const s = document.createElement("style"); s.id = "xmv-css";
+    s.textContent = `#xmv{position:fixed;inset:0;z-index:70;background:rgba(5,10,20,.82);display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:max(10px,env(safe-area-inset-top)) 10px 30px}
+#xmv .bx{background:#111a2e;color:#e8edf7;width:min(520px,100%);border-radius:18px;padding:16px;box-shadow:0 10px 40px #0008;font-size:1rem;margin-top:6vh}
+#xmv h3{margin:0 0 8px;font-size:1.1rem;display:flex;align-items:center;gap:8px}#xmv h3 span{flex:1}
+#xmv .x{background:#1e293b;border:0;color:#cbd5e1;border-radius:99px;width:36px;height:36px;font-size:1.1rem}
+#xmv .m{font-size:.85rem;color:#93a1bd;margin:6px 0 10px;line-height:1.6}
+#xmv input{width:100%;box-sizing:border-box;background:#0b1220;color:#e8edf7;border:1px solid #2a3654;border-radius:10px;padding:12px;font-size:1rem}
+#xmv .res{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+#xmv .res button{text-align:right;background:#16213a;border:1px solid #2a3654;color:#e8edf7;border-radius:10px;padding:10px 12px;font-size:.98rem}
+#xmv .res button:hover{border-color:#3b82f6}#xmv .res small{color:#93a1bd;margin-inline-start:8px}
+#xmv .res button.new{background:#123222;border-color:#1f6b43}`;
+    document.head.appendChild(s);
+  }
+  return new Promise(done => {
+    const ov = document.createElement("div"); ov.id = "xmv";
+    const yr = /^\d+$/.test(p.y) ? num(p.y) : p.y;
+    ov.innerHTML = `<div class="bx"><h3><span>📦 نقل لمريض تاني</span><button type="button" class="x" aria-label="إغلاق">✕</button></h3>
+      <div class="m">هتنقل ${what} من «${esc(p.n)}».<br>اكتب اسم المريض الصح واختاره من القايمة، أو اعمل مريض جديد بالاسم ده.</div>
+      <input type="text" autocomplete="off" placeholder="اسم المريض…">
+      <div class="res"></div>
+      <div class="m" style="margin-top:12px">الأشعة هتفضل في سنة ${yr} (سنة الأشعة نفسها).</div></div>`;
+    document.body.appendChild(ov);
+    const inp = ov.querySelector("input"), res = ov.querySelector(".res");
+    let list = [];
+    const end = v => { ov.remove(); done(v); };
+    ov.querySelector(".x").onclick = () => end(null);
+    ov.addEventListener("click", e => { if (e.target === ov) end(null); });
+    ov.addEventListener("keydown", e => { e.stopPropagation(); if (e.key === "Escape") end(null); });   // typing never drives the viewer underneath
+    const show = () => {
+      const typed = inp.value.replace(/\s+/g, " ").trim(), toks = norm(typed).split(" ").filter(Boolean);
+      if (!toks.length) { res.innerHTML = ""; list = []; return; }
+      const seen = new Set();
+      list = P.filter(q => q !== p && toks.every(t => norm(q.n).includes(t)))
+        .sort((a, b) => (norm(b.n) === norm(typed)) - (norm(a.n) === norm(typed)) || (b.y === p.y) - (a.y === p.y) || b.y.localeCompare(a.y))
+        .filter(q => { const k = norm(q.n); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8)
+        .map(q => ({n: q.n, sm: (/^\d+$/.test(q.y) ? "سنة " + num(q.y) : q.y) + (q.c ? " · " + q.c : "") + " · " + num(q.f.length) + " ملف"}));
+      if (norm(typed) !== norm(p.n) && !list.some(x => norm(x.n) === norm(typed))) list.push({n: typed, sm: "", nu: true});
+      res.innerHTML = list.map((x, i) => `<button type="button" data-i="${i}" class="${x.nu ? "new" : ""}">${x.nu ? "➕ مريض جديد: «" + esc(x.n) + "»" : esc(x.n)}${x.sm ? `<small>${esc(x.sm)}</small>` : ""}</button>`).join("");
+    };
+    inp.addEventListener("input", show);
+    inp.addEventListener("keydown", e => { if (e.key === "Enter" && list.length === 1) end(list[0].n); });
+    res.onclick = e => { const b = e.target.closest("button[data-i]"); if (b) end(list[+b.dataset.i].n); };
+    setTimeout(() => inp.focus(), 50);
+  });
+}
+
+gdMove.addEventListener("click", async () => {
+  const p = curP, f = p && p.f[vIdx];
+  if (!f || !canDelete(f)) return;
+  const what = whatOf(f);
+  const to = await moveDialog(p, what);
+  if (!to) return;
+  if (!confirm(`تنقل ${what} من «${p.n}» لـ «${to}»؟`)) return;
+  gdMove.disabled = true;
+  try {
+    if (f[9] === 1) { await XGD.movePhone(f[F.th], to); }
+    else {
+      const rel = f[F.rel].replace(/#p\d+$/, "");
+      let n = to;
+      if (xiMode === "in") {
+        const r = await fetch(XI_BASE + "/api/move", {method: "POST", headers: {"Content-Type": "application/json", "X-XRay": "1"}, body: JSON.stringify({rel, name: to})});
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || r.status);
+        n = j.folder || to;
+      } else {
+        if (XGD.minutesLeft() < 2) throw new Error("ادخل بحساب جوجل تاني وجرّب");
+        await XGD.requestMove(rel, to);
+      }
+      const o = pendingMov(); o[rel] = {n, at: Date.now()}; store.set("movs", o);
+    }
+    closeViewer();
+    await afterChange();
+  } catch (e) { alert("النقل ما تمش: " + (e.message || e)); }
+  gdMove.disabled = false;
+});
 // a phone-added picture lives only on Drive; anything else is an original on the clinic PC:
 // the import tool on that PC deletes it (to its Recycle Bin), straight away or through a request left on Drive
 const canDelete = f => f[9] === 1 ? GDON : (xiMode === "in" || GDON);
@@ -827,7 +978,7 @@ async function openMAdd(p) {
     if (!window.XMAdd) {
       maddP = maddP || new Promise((ok, bad) => {
         const s = document.createElement("script");
-        s.src = "madd.js?v=" + (window.XAPP_V || "1"); s.onload = ok; s.onerror = () => { maddP = null; bad(new Error("madd")); };
+        s.src = "madd.js?v=" + (window.XAPP_V || "7"); s.onload = ok; s.onerror = () => { maddP = null; bad(new Error("madd")); };
         document.head.appendChild(s);
       });
       await maddP;
@@ -835,6 +986,9 @@ async function openMAdd(p) {
   } catch (e) { return alert("شاشة الإضافة ما اتحملتش — اتأكد من النت وجرّب تاني."); }
   window.XMAdd.open({
     name: p ? p.n : "", year: p ? p.y : "", patients: P, ignore: XGD.ignore(), upload: XGD.upload,
+    // finding an X-ray that is already in the archive (by its picture, not its name)
+    sketches: XGD.sketches, preview: id => XGD.url(id, "p"),
+    whoHas: id => { for (const q of P) if (q.f.some(f => f[F.th] === id)) return {n: q.n, y: q.y}; return null; },
     onDone: async (name, year) => {
       await XGD.poll();
       applyData();

@@ -491,6 +491,64 @@ function shrink(img, side, q) {
   return new Promise(ok => c.toBlob(b => ok(b), type, q));
 }
 
+/* ================================================================ the same X-ray already in the archive?
+   Same method as xfp.py on the clinic PC: the picture itself is compared, never the name.
+   A 16x16 sketch finds look-alikes, then every small block is compared at 512x512 (re-saved / WhatsApp copies
+   match; another patient, another CT slice, or the same X-ray with marks drawn on it do not). */
+const SK_MIN = 0.98, ASP_TOL = 0.02, GRAY_MAX = 0.23, COLOR_MAX = 0.08, DS = 512, DB = 16;
+function unit(a) { let m = 0; for (const x of a) m += x; m /= a.length; let n = 0; for (let i = 0; i < a.length; i++) { a[i] -= m; n += a[i] * a[i]; } n = Math.sqrt(n); if (n > 1e-6) for (let i = 0; i < a.length; i++) a[i] /= n; return a; }
+function picData(img) {
+  const c = document.createElement("canvas"); c.width = c.height = DS;
+  const x = c.getContext("2d", {willReadFrequently: true}); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "high";
+  x.fillStyle = "#000"; x.fillRect(0, 0, DS, DS); x.drawImage(img, 0, 0, DS, DS);
+  const d = x.getImageData(0, 0, DS, DS).data, n = DS * DS;
+  const g = new Float32Array(n), sat = new Float32Array(n), sk = new Float32Array(256);
+  let m = 0;
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    const r = d[j], gg = d[j + 1], b = d[j + 2];
+    g[i] = (r + gg + b) / 3; m += g[i];
+    sat[i] = (Math.max(r, gg, b) - Math.min(r, gg, b)) / 255;
+    sk[((i / DS / 32) | 0) * 16 + (((i % DS) / 32) | 0)] += (r * 299 + gg * 587 + b * 114) / 1000 / 1024;
+  }
+  m /= n; let v = 0; for (let i = 0; i < n; i++) v += (g[i] - m) * (g[i] - m);
+  const sd = Math.sqrt(v / n) + 1e-6; for (let i = 0; i < n; i++) g[i] = (g[i] - m) / sd;
+  const raw = Uint8Array.from(sk, q => Math.round(q));
+  return {a: img.naturalWidth / Math.max(1, img.naturalHeight), g, sat, v: unit(Float32Array.from(sk)),
+    fp: [Math.round(img.naturalWidth / Math.max(1, img.naturalHeight) * 1e4) / 1e4, btoa(String.fromCharCode(...raw))]};
+}
+const vecOf = b64 => { const s = atob(b64), a = new Float32Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return unit(a); };
+const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+function samePic(A, B) {
+  if (Math.abs(A.a / B.a - 1) > ASP_TOL) return false;
+  const nb = DS / DB; let gm = 0, cm = 0;
+  for (let by = 0; by < nb; by++) for (let bx = 0; bx < nb; bx++) {
+    let gs = 0, cs = 0;
+    for (let y = by * DB; y < by * DB + DB; y++) for (let x = bx * DB, i = y * DS + x; x < bx * DB + DB; x++, i++) { gs += Math.abs(A.g[i] - B.g[i]); if (Math.abs(A.sat[i] - B.sat[i]) > 0.25) cs++; }
+    gm = Math.max(gm, gs / (DB * DB)); cm = Math.max(cm, cs / (DB * DB));
+    if (gm > GRAY_MAX || cm > COLOR_MAX) return false;
+  }
+  return true;
+}
+let skCache = null;
+async function archiveSketches(opt) {
+  if (!skCache) skCache = (async () => (await opt.sketches()).map(([id, s]) => ({id, a: s[0], v: vecOf(s[1])})))().catch(e => { skCache = null; throw e; });
+  return skCache;
+}
+function loadUrl(u) { return new Promise((ok, bad) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => bad(new Error("img")); im.src = u; }); }
+async function findDup(A, opt, others) {
+  for (const o of others) if (o.pic && dot(o.pic.v, A.v) >= SK_MIN && samePic(A, o.pic)) return {n: "", self: true};
+  if (!opt.sketches) return null;
+  const all = await archiveSketches(opt);
+  const cand = all.filter(s => Math.abs(s.a / A.a - 1) <= ASP_TOL).map(s => [dot(s.v, A.v), s]).filter(x => x[0] >= SK_MIN)
+    .sort((x, y) => y[0] - x[0]).slice(0, 6);
+  for (const [, s] of cand) {
+    const who = opt.whoHas(s.id);
+    if (!who) continue;            // no longer in the archive (deleted / moved)
+    try { if (samePic(A, picData(await loadUrl(await opt.preview(s.id))))) return who; } catch (e) {}
+  }
+  return null;
+}
+
 /* ================================================================ the dialog */
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const num = n => String(n).replace(/\d/g, d => "٠١٢٣٤٥٦٧٨٩"[d]);
@@ -583,13 +641,33 @@ function open(opt) {
       items.push(it);
       const d = document.createElement("div");
       d.innerHTML = `<img src="${it.url}" alt=""><button type="button" aria-label="شيل">✕</button>`;
-      d.querySelector("button").onclick = () => { if (busy) return; items = items.filter(x => x !== it); d.remove(); URL.revokeObjectURL(it.url); refresh(); };
+      d.querySelector("button").onclick = () => { if (busy) return; items = items.filter(x => x !== it); d.remove(); URL.revokeObjectURL(it.url); refresh(); showDups(); };
       ims.appendChild(d);
+      it.box = d;
+      const before = items.slice(0, -1);
+      it.check = (async () => {   // the same X-ray already in the archive (or picked twice)? it won't be uploaded again
+        try {
+          it.pic = picData(await loadImg(f));
+          it.dup = await findDup(it.pic, opt, before);
+        } catch (e) { it.dup = null; }
+        if (it.dup && !closed) {
+          d.insertAdjacentHTML("beforeend", '<span style="position:absolute;bottom:4px;right:4px;left:4px;background:#b45309;color:#fff;font-size:.72rem;border-radius:6px;text-align:center;padding:2px">مكررة</span>');
+          d.querySelector("img").style.opacity = ".45";
+        }
+        showDups();
+      })();
     }
     refresh();
     if (first && items.length && !opt.name) runOcr(items[0]);
   }
   ov.querySelectorAll("input[type=file]").forEach(inp => inp.onchange = () => { addFiles([...inp.files]); inp.value = ""; });
+  const dupBox = document.createElement("div"); dupBox.className = "st"; dupBox.style.color = "#fbbf24";
+  ims.after(dupBox);
+  function showDups() {
+    const d = items.filter(i => i.dup);
+    dupBox.innerHTML = d.map(i => i.dup.self ? "⚠️ صورة متكررة في اللي اخترته — هتترفع مرة واحدة بس."
+      : `⚠️ صورة من دول موجودة بالفعل في الأرشيف عند «${esc(i.dup.n)}»${i.dup.y ? " (سنة " + num(i.dup.y) + ")" : ""} — مش هتترفع تاني.`).join("<br>");
+  }
 
   async function runOcr(it) {
     st.textContent = "جاري قراءة الاسم من الصورة… (أول مرة بياخد وقت عشان بيحمّل القارئ)";
@@ -620,15 +698,24 @@ function open(opt) {
     const finalName = ex ? (ex.find(p => p.y === year) || ex.reduce((a, b) => (b.y > a.y ? b : a))).n : name;
     busy = true; refresh();
     try {
-      for (let i = 0; i < items.length; i++) {
-        st.textContent = `جاري الرفع ${num(i + 1)} من ${num(items.length)}…`;
-        const it = items[i];
+      st.textContent = "بتأكد إن الصور مش موجودة قبل كده…";
+      await Promise.all(items.map(i => i.check));
+      const todo = items.filter(i => !i.dup);
+      if (!todo.length) {
+        busy = false; refresh();
+        st.textContent = "كل الصور دي موجودة بالفعل في الأرشيف — ما اترفعش حاجة.";
+        return;
+      }
+      for (let i = 0; i < todo.length; i++) {
+        st.textContent = `جاري الرفع ${num(i + 1)} من ${num(todo.length)}…`;
+        const it = todo[i];
         const img = await loadImg(it.file);
         const [pv, th] = [await shrink(img, 1600, 0.8), await shrink(img, 360, 0.7)];
         const id = "m" + Array.from(crypto.getRandomValues(new Uint8Array(7)), b => b.toString(16).padStart(2, "0")).join("");
         const ext = pv.type === "image/webp" ? "" : ".jpg";
         const rec = {n: finalName, y: year, d: dt.value || new Date().toISOString().slice(0, 10), w: img.naturalWidth, h: img.naturalHeight,
           s: it.file.size, fn: it.file.name || "صورة.jpg", at: new Date().toISOString(), by: navigator.userAgent.match(/Android|iPhone|iPad|Windows|Mac/)?.[0] || ""};
+        if (it.pic) rec.fp = it.pic.fp;   // so the next phone can tell this X-ray is already there too
         await opt.upload({name: id + ".t" + ext, appProperties: {xr: "t", o: "m"}}, th);
         await opt.upload({name: id + ".p" + ext, appProperties: {xr: "p", o: "m"}, description: JSON.stringify(rec)}, pv);
       }
