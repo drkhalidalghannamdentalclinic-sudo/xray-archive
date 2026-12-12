@@ -301,6 +301,7 @@ function startApp() {
 "use strict";
 const D = window.XDATA;
 const $ = s => document.querySelector(s);
+let appFresh = false;   // set by the "anything new?" check at the end
 if (!D) {
   document.body.innerHTML = '<p style="padding:30px;font-family:Tahoma">ملف data.js مش موجود — شغّل «rebuild.bat» الأول.</p>';
   return;
@@ -920,6 +921,12 @@ window.addEventListener("hashchange", () => { if (location.hash.length > 3) from
 
 /* ---------- boot ---------- */
 function updateMode() {
+  el.mode.onclick = null; el.mode.style.cursor = "";
+  if (appFresh) {   // a newer archive / app is waiting: the chip says so until the page reloads
+    el.mode.textContent = "🔄 فيه جديد — دوس هنا"; el.mode.className = "chip warn"; el.mode.title = "";
+    el.mode.style.cursor = "pointer"; el.mode.onclick = () => location.reload();
+    return;
+  }
   if (GDRIVE) {
     const off = !navigator.onLine || XGD.stale();
     el.mode.textContent = off ? "بدون إنترنت · المحفوظ على الجهاز" : "جوجل درايف ✔";
@@ -1082,6 +1089,50 @@ if (PK && window.XPACK.saved) {
 }
 if ((!EMB || PK) && "serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
   navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+/* ---------- a tab left open picks up a new archive / a new app version by itself ---------- */
+const WEB = /^https?:$/.test(location.protocol);
+if (!EMB && (WEB || (location.protocol === "file:" && D && D.built))) {
+  const peek = async (f, n) => {   // the first n bytes of a file + its full size, never from a cache
+    const r = await fetch(f, {cache: "no-store", headers: {Range: "bytes=0-" + (n - 1)}});
+    if (!r.ok) throw new Error(r.status);
+    const t = await r.text(), cr = r.headers.get("Content-Range");
+    return {t, size: cr ? cr.split("/")[1] : String(t.length)};
+  };
+  // opened straight from the folder (file://): fetch is not allowed there, but a <script> tag still loads
+  const builtFromFile = () => new Promise(res => {
+    const keep = window.XDATA, s = document.createElement("script");
+    s.src = "data.js?chk=" + Date.now();
+    s.onload = s.onerror = () => { const b = window.XDATA && window.XDATA.built; window.XDATA = keep; s.remove(); res(b); };
+    document.head.appendChild(s);
+  });
+  const localData = !GDRIVE && D && D.built;    // archive on this PC: data.js is rebuilt after every change
+  let appSize = null;
+  // reload by itself only when nobody is in the middle of something (viewer, search, a dialog)
+  const idle = () => V.viewer.hidden && !el.q.value.trim() && !document.querySelector("#xmv, #xma, .xi:not([hidden])");
+  const reloadIfIdle = () => { if (document.visibilityState !== "visible" || idle()) location.reload(); };
+  const check = async () => {
+    if (appFresh) return reloadIfIdle();
+    try {
+      if (WEB) {
+        const a = await peek("app.js", 1);
+        if (appSize === null) appSize = a.size; else if (a.size !== appSize) appFresh = true;
+      }
+      if (!appFresh && localData) {
+        let b;
+        if (WEB) { const m = (await peek("data.js", 120)).t.match(/"built":"([^"]+)"/); b = m && m[1]; }
+        else b = await builtFromFile();
+        if (b && b !== D.built) appFresh = true;
+      }
+    } catch (e) { return; }
+    if (!appFresh) return;
+    updateMode();
+    reloadIfIdle();
+    setInterval(reloadIfIdle, 5000);   // busy now: reload as soon as the viewer / dialog is closed
+  };
+  check();
+  setInterval(check, 60000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
 }
 }
 
