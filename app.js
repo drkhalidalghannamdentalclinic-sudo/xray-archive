@@ -506,6 +506,7 @@ function ingest() {
     p.hay = norm([p.n, p.c, p.y, ...p.f.map(baseName)].join(" "));
     p.cover = p.f.find(f => f[F.th]) || null;
     p.last = p.f.reduce((m, f) => f[F.d] > m ? f[F.d] : m, "");
+    p.lastAdd = p.f.reduce((m, f) => (f[F.ad] || "") > m ? f[F.ad] : m, "");
   }
 }
 ingest();
@@ -521,6 +522,10 @@ const el = {
   q: $("#q"), clr: $("#clr"), years: $("#years"), count: $("#count"), sort: $("#sort"),
   list: $("#list"), more: $("#more"), mode: $("#mode"), foot: $("#foot"),
 };
+if (!el.sort.querySelector('option[value="added"]')) {   // newest addition to the archive first (not the X-ray's own date)
+  const o = document.createElement("option"); o.value = "added"; o.textContent = "آخر إضافة";
+  el.sort.insertBefore(o, el.sort.querySelector('option[value="new"]'));
+}
 
 function filtered(ignoreYear) {
   const toks = norm(state.q).split(" ").filter(Boolean);
@@ -529,7 +534,8 @@ function filtered(ignoreYear) {
 
 function sorted(arr) {
   const a = arr.slice();
-  if (state.sort === "new") a.sort((x, y) => y.last.localeCompare(x.last));
+  if (state.sort === "added") a.sort((x, y) => y.lastAdd.localeCompare(x.lastAdd) || y.last.localeCompare(x.last));
+  else if (state.sort === "new") a.sort((x, y) => y.last.localeCompare(x.last));
   else if (state.sort === "old") a.sort((x, y) => x.last.localeCompare(y.last));
   else if (state.sort === "files") a.sort((x, y) => y.f.length - x.f.length);
   return a; // default order from build = year desc, name
@@ -551,7 +557,7 @@ function cardHTML(p) {
   const other = p.f.length - p.nImg;
   return `<button type="button" class="card" data-id="${p.i}">
     <div class="cover">${img}<span class="badge">${num(p.f.length)} ملف</span></div>
-    <div class="meta"><div class="nm">${esc(p.n)}</div><div class="sm">${esc(parts.join(" · "))}${nImg ? " · " + nImg : ""}${other && p.nImg ? " + " + num(other) : ""}</div></div>
+    <div class="meta"><div class="nm">${esc(p.n)}</div><div class="sm">${esc(parts.join(" · "))}${nImg ? " · " + nImg : ""}${other && p.nImg ? " + " + num(other) : ""}</div>${state.sort === "added" && p.lastAdd ? `<div class="sm" style="opacity:.75">اتضافت ${addedTxt([,,,,,,,,,,, p.lastAdd])}${p.f.some(f => f[9] === 2) ? " · ⏳ من المركز" : ""}</div>` : ""}</div>
   </button>`;
 }
 
@@ -715,7 +721,13 @@ function showFile(p, i) {
     let gotPv = false;
     XGD.url(f[F.th], "t").then(u => { if (tok === loadTok && !gotPv) vimg.src = u; }).catch(() => {});
     XGD.url(f[F.th], "p").then(u => { if (tok === loadTok) { gotPv = true; vimg.src = u; setQuality(t === "g" ? "صفحة PDF" : f[9] === 2 ? WAIT_TXT : (f[9] ? "📱 نسخة العرض" : "معاينة"), "warn"); } })
-      .catch(() => { if (tok === loadTok) setQuality(navigator.onLine ? "الصورة ما اتحملتش" : "مفيش إنترنت", "warn"); });
+      .catch(() => {
+        if (tok !== loadTok) return;
+        if (f[9] === 2 && navigator.onLine) {   // the clinic PC has just taken it into the archive
+          setQuality("✔ اتحفظت في الأرشيف — هتظهر هنا خلال دقيقة", "ok");
+          XGD.poll().then(() => { if (V.viewer.hidden) applyData(); }).catch(() => {});
+        } else setQuality(navigator.onLine ? "الصورة ما اتحملتش" : "مفيش إنترنت", "warn");
+      });
   } else if (t === "i" || t === "g") {
     resetView(true);
     vimg.hidden = false;
