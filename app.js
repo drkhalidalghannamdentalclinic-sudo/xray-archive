@@ -1201,29 +1201,135 @@ renX.addEventListener("click", async () => {
   if (!to || to === p.n) return;
   const other = P.find(q => q !== p && q.y === p.y && (q.c || "") === (p.c || "") && norm(q.n) === norm(to));
   if (!confirm(`تغيّر الاسم من «${p.n}» لـ «${to}»؟` + (other ? `\n\nفيه مريض اسمه «${other.n}» في ${p.y} بالفعل — الأشعة هتتجمع عنده في فولدر واحد.` : ""))) return;
-  const rels = [...new Set(p.f.filter(f => !f[9]).map(f => f[F.rel].replace(/#p\d+$/, "")))];
-  const phone = p.f.filter(f => f[9] === 1);
   renX.disabled = true;
   try {
-    if (rels.length) {
-      if (xiMode === "in" || !GDON) {
-        const r = await fetch(XI_BASE + "/api/rename", {method: "POST", headers: {"Content-Type": "application/json", "X-XRay": "1"},
-          body: JSON.stringify({rels, from: p.n, name: to})});
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(j.error || r.status);
-      } else {
-        if (XGD.minutesLeft() < 2) throw new Error("ادخل بحساب جوجل تاني وجرّب");
-        await XGD.requestRename(rels, p.n, p.y, p.c || "", to);
-      }
-    }
-    for (const f of phone) await XGD.movePhone(f[F.th], to);
-    const o = pendingRen(); o[p.y + "|" + (p.c || "") + "|" + p.n] = {from: p.n, y: p.y, c: p.c || "", to, at: Date.now()}; store.set("rens", o);
-    if (GDON) { await XGD.poll(); applyData(); } else { ingest(); renderList(false); footText(); }
-    const now = P.find(q => q.y === p.y && (q.c || "") === (p.c || "") && norm(q.n) === norm(other ? other.n : to));
-    if (now) { history.replaceState(null, "", "#/p/" + now.i); curP = null; route(); }
+    await renamePatient(p, to);
+    await refreshAfterRename();
+    openPatientNamed(p.y, p.c, other ? other.n : to);
   } catch (e) { alert("تعديل الاسم ما تمش: " + (e.message || e)); }
   renX.disabled = false;
 });
+/* one patient card (one year) gets another name; when that name already exists there, the two folders become one */
+async function renamePatient(p, to) {
+  const rels = [...new Set(p.f.filter(f => !f[9]).map(f => f[F.rel].replace(/#p\d+$/, "")))];
+  const phone = p.f.filter(f => f[9] === 1);
+  if (rels.length) {
+    if (xiMode === "in" || !GDON) {
+      const r = await fetch(XI_BASE + "/api/rename", {method: "POST", headers: {"Content-Type": "application/json", "X-XRay": "1"},
+        body: JSON.stringify({rels, from: p.n, name: to})});
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || r.status);
+    } else {
+      if (XGD.minutesLeft() < 2) throw new Error("ادخل بحساب جوجل تاني وجرّب");
+      await XGD.requestRename(rels, p.n, p.y, p.c || "", to);
+    }
+  }
+  for (const f of phone) await XGD.movePhone(f[F.th], to);
+  const o = pendingRen(); o[p.y + "|" + (p.c || "") + "|" + p.n] = {from: p.n, y: p.y, c: p.c || "", to, at: Date.now()}; store.set("rens", o);
+}
+async function refreshAfterRename() {
+  if (GDON) { await XGD.poll(); applyData(); } else { ingest(); renderList(false); footText(); }
+}
+function openPatientNamed(y, c, n) {
+  const now = P.find(q => q.y === y && (q.c || "") === (c || "") && norm(q.n) === norm(n)) || P.find(q => norm(q.n) === norm(n));
+  if (now) { history.replaceState(null, "", "#/p/" + now.i); curP = null; route(); }
+}
+
+/* 🔗 the same patient saved under two spellings (e.g. a center wrote the name differently the second time):
+   join the two into one patient, under the name the user picks */
+const mrgX = addBtn("mrgX", "🔗 دمج", "دمج مريضين متسجلين باسمين مختلفين", renX);
+mrgX.style.background = "#334155";
+const mrgL = addBtn("mrgL", "🔗 دمج", "دمج مريضين متسجلين باسمين مختلفين", refX);
+mrgL.style.background = "#334155";
+mrgX.hidden = mrgL.hidden = !GDON;
+mrgX.addEventListener("click", () => openMerge(curP));
+mrgL.addEventListener("click", () => openMerge(null));
+function openMerge(first) {
+  if (document.getElementById("xmg")) return;
+  if (!document.getElementById("xmg-css")) {
+    const st = document.createElement("style"); st.id = "xmg-css";
+    st.textContent = `#xmg{position:fixed;inset:0;background:#0009;z-index:60;display:flex;align-items:center;justify-content:center;padding:12px}
+#xmg .bx{background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:14px;width:min(520px,100%);max-height:92vh;overflow:auto;padding:16px;direction:rtl}
+#xmg h3{margin:0 0 10px;font-size:1.1rem}#xmg .lb{margin:12px 0 6px;color:#94a3b8;font-size:.9rem}
+#xmg input[type=search]{width:100%;box-sizing:border-box;padding:9px 12px;border-radius:10px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:1rem}
+#xmg .ls{display:flex;flex-direction:column;gap:4px;margin-top:6px}
+#xmg .it{display:flex;justify-content:space-between;gap:8px;text-align:right;padding:8px 10px;border-radius:9px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;cursor:pointer;font-size:.95rem}
+#xmg .it:hover{border-color:#60a5fa}#xmg .it.on{border-color:#3b82f6;background:#1e3a8a}#xmg .it small{color:#94a3b8;white-space:nowrap}
+#xmg .nm{display:flex;flex-direction:column;gap:6px}#xmg .nm label{display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid #334155;border-radius:9px;cursor:pointer}
+#xmg .bt{display:flex;gap:8px;margin-top:14px}#xmg .bt button{flex:1;padding:10px;border:0;border-radius:10px;font-weight:600;font-size:1rem;cursor:pointer}
+#xmg .go{background:#3b82f6;color:#fff}#xmg .go:disabled{opacity:.45}#xmg .no{background:#334155;color:#e2e8f0}#xmg .er{color:#fca5a5;margin-top:8px}`;
+    document.head.appendChild(st);
+  }
+  const sel = [first || null, null];
+  const w = document.createElement("div"); w.id = "xmg";
+  w.innerHTML = `<div class="bx"><h3>🔗 دمج مريضين في مريض واحد</h3>
+<div class="lb">المريض الأول</div><div data-k="0"></div>
+<div class="lb">المريض التاني (نفس المريض بس متسجل باسم مختلف)</div><div data-k="1"></div>
+<div class="pick"></div><div class="er"></div>
+<div class="bt"><button class="go" disabled>ادمج</button><button class="no">إلغاء</button></div></div>`;
+  document.body.appendChild(w);
+  const close = () => w.remove();
+  w.querySelector(".no").onclick = close;
+  w.addEventListener("click", e => { if (e.target === w) close(); });
+  const label = p => `<span>${esc(p.n)}</span><small>${num(p.y)}${p.c ? " · " + esc(p.c) : ""} · ${num(p.f.length)} ملف</small>`;
+  const sim = (a, b) => {   // how alike two names look (letter pairs in common)
+    const g = s => { s = norm(s).replace(/\s+/g, " "); const m = new Map(); for (let i = 0; i < s.length - 1; i++) { const k = s.slice(i, i + 2); m.set(k, (m.get(k) || 0) + 1); } return m; };
+    const x = g(a), y = g(b); let c = 0, t = 0;
+    for (const [k, v] of x) { c += Math.min(v, y.get(k) || 0); t += v; } for (const v of y.values()) t += v;
+    return t ? 2 * c / t : 0;
+  };
+  function box(k) {
+    const el = w.querySelector(`[data-k="${k}"]`);
+    if (sel[k]) {
+      el.innerHTML = `<div class="ls"><button type="button" class="it on">${label(sel[k])}</button></div>`;
+      el.querySelector(".it").onclick = () => { sel[k] = null; box(k); names(); };
+      return;
+    }
+    el.innerHTML = `<input type="search" placeholder="اكتب جزء من الاسم…"><div class="ls"></div>`;
+    const inp = el.querySelector("input"), ls = el.querySelector(".ls");
+    const fill = () => {
+      const q = norm(inp.value.trim()), o = sel[1 - k];
+      let c = P.filter(p => p !== o && p.f.length);
+      if (q) c = c.filter(p => norm(p.n).includes(q) || q.split(/\s+/).every(t => norm(p.n).includes(t)));
+      if (o) c = c.map(p => [sim(p.n, o.n) + (p.y === o.y ? 0.05 : 0), p]).sort((a, b) => b[0] - a[0]).map(x => x[1]);
+      else if (!q) c = [];
+      ls.innerHTML = c.slice(0, 8).map((p, i) => `<button type="button" class="it" data-i="${i}">${label(p)}</button>`).join("");
+      const shown = c.slice(0, 8);
+      ls.querySelectorAll(".it").forEach(b => b.onclick = () => { sel[k] = shown[+b.dataset.i]; box(k); if (!sel[1 - k]) box(1 - k); names(); });
+    };
+    inp.oninput = fill; fill();
+  }
+  function names() {
+    const pk = w.querySelector(".pick"), go = w.querySelector(".go");
+    w.querySelector(".er").textContent = "";
+    if (!sel[0] || !sel[1]) { pk.innerHTML = ""; go.disabled = true; return; }
+    const ns = [...new Set([sel[0].n, sel[1].n])];
+    pk.innerHTML = `<div class="lb">أنهي اسم الصح؟</div><div class="nm">` +
+      ns.map((n, i) => `<label><input type="radio" name="xmgn" value="${i}" ${i ? "" : "checked"}> ${esc(n)}</label>`).join("") + `</div>`;
+    go.disabled = false;
+    go.onclick = async () => {
+      const right = ns[+(pk.querySelector("input:checked") || {value: 0}).value];
+      const a = sel[0], b = sel[1];
+      // every card of the wrong spelling (any year) moves to the right name; the right one stays as it is
+      const wrong = [a, b].filter(p => norm(p.n) !== norm(right));
+      const cards = P.filter(p => wrong.some(x => norm(x.n) === norm(p.n) && (x.c || "") === (p.c || "")) && p.f.length);
+      if (!confirm(`«${a.n}» و«${b.n}» هيبقوا مريض واحد باسم «${right}».\n\nموافق؟`)) return;
+      go.disabled = true; go.textContent = "⏳ بيدمج…";
+      try {
+        for (const p of cards.length ? cards : wrong) await renamePatient(p, right);
+        await refreshAfterRename();
+        close();
+        const keep = [a, b].find(p => norm(p.n) === norm(right)) || a;
+        openPatientNamed(keep.y, keep.c, right);
+      } catch (e) {
+        w.querySelector(".er").textContent = "الدمج ما تمش: " + (e.message || e);
+        go.disabled = false; go.textContent = "ادمج";
+      }
+    };
+  }
+  box(0); box(1); names();
+  (w.querySelector("input[type=search]") || w.querySelector(".go")).focus();
+}
 async function probeImport() {
   // only the PC can have the tool; don't make phones knock on 127.0.0.1
   if (!/Windows|Macintosh|Linux x86/.test(navigator.userAgent) || /Android|iPhone|iPad/.test(navigator.userAgent)) return;
@@ -1242,7 +1348,7 @@ async function probeImport() {
     }).catch(() => { xiMode = "tab"; });
   }
   addX.hidden = addXp.hidden = !xiMode && !GDON;
-  renX.hidden = xiMode !== "in" && !GDON;
+  renX.hidden = mrgX.hidden = mrgL.hidden = xiMode !== "in" && !GDON;
 }
 probeImport();
 setInterval(() => { if (!xiMode && document.visibilityState === "visible") probeImport(); }, 60000);
