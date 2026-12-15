@@ -120,6 +120,38 @@ const XGD = (() => {
       }).filter(x => x.n);
     } catch (e) { return (S && S.cin) || []; }
   }
+  // a sensor X-ray sent by another clinic PC (.kpz = a zip, files stored uncompressed): show the sensor program's preview
+  function kpzPreview(a) {
+    const v = new DataView(a.buffer, a.byteOffset, a.byteLength), dec = new TextDecoder();
+    let e = a.length - 22;
+    while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+    if (e < 0) throw new Error("kpz");
+    const files = {};
+    for (let i = 0, p = v.getUint32(e + 16, true), n = v.getUint16(e + 10, true); i < n; i++) {
+      if (v.getUint32(p, true) !== 0x02014b50) break;
+      const nl = v.getUint16(p + 28, true), name = dec.decode(a.subarray(p + 46, p + 46 + nl));
+      const lo = v.getUint32(p + 42, true), size = v.getUint32(p + 20, true), method = v.getUint16(p + 10, true);
+      const start = lo + 30 + v.getUint16(lo + 26, true) + v.getUint16(lo + 28, true);
+      files[name] = {method, data: a.subarray(start, start + size)};
+      p += 46 + nl + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+    }
+    const f = files["zoom.png"] || files["raw.png"];
+    if (!f) throw new Error("kpz");
+    if (f.method === 0) return new Blob([f.data], {type: "image/png"});
+    // Windows writes "no compression" as deflate made only of stored blocks: copy them out
+    const parts = [], d = f.data;
+    let i = 0, stored = true;
+    while (i < d.length) {
+      const h = d[i], len = d[i + 1] | (d[i + 2] << 8);
+      if ((h & 6) !== 0) { stored = false; break; }
+      parts.push(d.subarray(i + 5, i + 5 + len));
+      i += 5 + len;
+      if (h & 1) break;
+    }
+    if (stored) return new Blob(parts, {type: "image/png"});
+    const ds = new Blob([f.data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return new Response(ds).blob().then(b => new Blob([b], {type: "image/png"}));
+  }
   const cinBlob = new Map();
   api.inboxBlob = id => {   // the original the center sent (kept in memory only)
     let p = cinBlob.get(id);
@@ -128,6 +160,7 @@ const XGD = (() => {
       p = peek({a: "get", id}).then(j => {
         const bin = atob(j.data), a = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+        if (r && /\.kpz$/i.test(r.fn)) return kpzPreview(a);
         return new Blob([a], {type: (r && r.mime) || ""});
       });
       cinBlob.set(id, p);
@@ -208,9 +241,10 @@ const XGD = (() => {
     // from the radiology center, not filed yet: [rel, type, size, date, sub, w, h, imageId, hasPreview, 2 = waiting in the inbox, link, dateAdded]
     const cin = (S.cin || []).map(r => {
       const y = /^\d{4}/.test(r.d) ? r.d.slice(0, 4) : /^\d{4}/.test(r.at) ? r.at.slice(0, 4) : String(new Date().getFullYear());
-      const pic = /^image\//.test(r.mime) || /\.(jpe?g|png|webp|gif|bmp)$/i.test(r.fn);
+      const kp = /\.kpz$/i.test(r.fn);   // a sensor X-ray from another clinic PC
+      const pic = kp || /^image\//.test(r.mime) || /\.(jpe?g|png|webp|gif|bmp)$/i.test(r.fn);
       const t = pic ? "i" : (/pdf/i.test(r.mime) || /\.pdf$/i.test(r.fn)) ? "p" : "o";
-      return {n: r.n, y, at: r.at, row: ["⏳/" + (r.fn || "أشعة"), t, r.s, r.d || "", "", 0, 0, pic ? "c:" + r.id : "", pic ? 1 : 0, 2, "c:" + r.id, stamp(r.at)]};
+      return {n: r.n, y, at: r.at, row: ["⏳/" + (kp ? r.fn.replace(/\.kpz$/i, ".jpg") : r.fn || "أشعة"), t, r.s, r.d || "", "", 0, 0, pic ? "c:" + r.id : "", pic ? 1 : 0, 2, "c:" + r.id, stamp(r.at)]};
     });
     const phone = S.phone.map(r => ({n: r.n, y: r.y, at: r.at,
       row: ["📱/" + (r.fn || "صورة.jpg"), "i", r.s || 0, r.d || "", "", r.w || 0, r.h || 0, r.id, 1, 1, "", stamp(r.at)]}));
