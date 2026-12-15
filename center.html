@@ -54,20 +54,20 @@
   <div id="app" class="hide">
     <div class="card">
       <ol class="steps">
-        <li>دوس <b>«اختار الأشعة»</b> واختار صورة الأشعة (ممكن أكتر من صورة لنفس المريض).</li>
-        <li>اكتب <b>اسم المريض</b>.</li>
+        <li>دوس <b>«اختار الأشعة»</b> واختار كل أشعة المريض مرة واحدة (صور وتقارير PDF).</li>
+        <li>مش محتاج تكتب الاسم: العيادة بتقرا اسم المريض من على الأشعة. <b>ابعت كل مريض لوحده.</b></li>
         <li>لو في أشعة مقطعية أو أشعة ليها لينك، حط اللينك في خانة <b>«لينك الأشعة»</b>.</li>
         <li>دوس <b>«إرسال للعيادة»</b> واستنى لحد ما تظهر علامة ✔.</li>
       </ol>
     </div>
 
     <form id="form" class="card" autocomplete="off">
-      <input id="file" type="file" multiple accept="image/*,.dcm,.dicom,.dic" class="hide">
+      <input id="file" type="file" multiple accept="image/*,.pdf,application/pdf,.dcm,.dicom,.dic" class="hide">
       <button type="button" class="btn pick" id="pickBtn">📷 اختار الأشعة</button>
       <div class="files" id="files"></div>
 
-      <div style="margin-top:16px">
-        <label class="lb" for="name">اسم المريض</label>
+      <div style="margin-top:16px" id="nameBox" class="hide">
+        <label class="lb" for="name">اسم المريض <span style="font-weight:400;color:var(--m)">(لما تبعت لينك بس من غير صور)</span></label>
         <input id="name" type="text" placeholder="مثال: أحمد محمد علي" maxlength="100">
         <div class="hint">بالعربي أو بالإنجليزي، الاسم بالكامل لو أمكن.</div>
       </div>
@@ -104,7 +104,8 @@
   const EP = "https://script.google.com/macros/s/AKfycbz8HEuvAa_AwyPjWwHpIHgCB-qMFFXEd95KxSY07DczaCJedbP07zmlHMa24TspwhNO_g/exec";
   const MAX = 30 * 1024 * 1024;
   const $ = id => document.getElementById(id);
-  let K = "", picked = [], links = [], busy = false;
+  let K = "", picked = [], links = [], busy = false, bid = "";
+  const newBid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
   // the link carries the center's key after "#": keep it so a bookmark without it still works
   const h = location.hash.replace(/^#/, "").replace(/^k=/, "");
@@ -164,7 +165,11 @@
       box.appendChild(d);
     });
     $("pickBtn").textContent = picked.length ? "📷 ضيف صورة تانية" : "📷 اختار الأشعة";
+    nameBox();
   }
+  // the name is read from the X-rays at the clinic; it is asked only when there is nothing to read it from (a link alone)
+  function nameBox() { $("nameBox").classList.toggle("hide", !!picked.length || !$("link").value.trim()); }
+  $("link").addEventListener("input", nameBox);
   function err(t) { $("err").innerHTML = t; $("err").classList.toggle("hide", !t); }
 
   // ---- sending
@@ -207,7 +212,10 @@
     links = urls.map(u => links.find(l => l.u === u) || {u, uid: "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10), state: "",
       f: new File(["[InternetShortcut]\r\nURL=" + u + "\r\n"], "لينك الأشعة.url", {type: "text/plain"})});
     if (!picked.length && !links.length) return err("اختار صورة الأشعة (زرار «اختار الأشعة») أو حط لينك الأشعة.");
-    if (!name || name.length < 3) { $("name").focus(); return err("اكتب اسم المريض."); }
+    const typed = !picked.length && name.length >= 3;
+    if (!picked.length && !typed) { nameBox(); $("name").focus(); return err("اكتب اسم المريض (أو ابعت صورة الأشعة مع اللينك)."); }
+    bid = bid || newBid();
+    const sendAs = typed ? name : "؟ " + bid;   // "؟ <upload id>": the clinic reads the name from the X-rays of this upload
     const big = picked.find(p => p.f.size > MAX);
     if (big) return err("الصورة «" + big.f.name + "» كبيرة أوي (أكتر من 30 ميجا). ابعتها بحجم أصغر.");
     err("");
@@ -220,7 +228,7 @@
     for (const p of todo) {
       p.state = "go"; draw();
       try {
-        await sendOne(p, name, date);
+        await sendOne(p, sendAs, date);
         p.state = "ok";
       } catch (e) {
         p.state = "bad";
@@ -242,8 +250,8 @@
       return err("في حاجة ما وصلتش (غالباً النت). اتأكد إن النت شغال ودوس «إرسال للعيادة» تاني — اللي وصل مش هيتبعت مرتين.");
     }
     const what = [sent ? (sent === 1 ? "صورة الأشعة" : sent + " صور أشعة") : "", sentL ? (sentL === 1 ? "لينك الأشعة" : sentL + " لينكات") : ""].filter(Boolean).join(" و");
-    addHist(name, what);
-    $("doneMsg").textContent = "وصل " + what + " للعيادة باسم: " + name;
+    addHist(typed ? name : "", what);
+    $("doneMsg").textContent = "وصل " + what + " للعيادة" + (typed ? " باسم: " + name : "، والاسم هيتقري من على الأشعة.");
     $("form").classList.add("hide");
     $("done").classList.remove("hide");
     window.scrollTo(0, 0);
@@ -253,6 +261,7 @@
     picked.forEach(p => p.url && URL.revokeObjectURL(p.url));
     picked = [];
     links = [];
+    bid = "";
     $("link").value = "";
     $("name").value = "";
     $("date").value = today();
@@ -277,7 +286,7 @@
     $("hist").innerHTML = "";
     for (const x of all) {
       const li = document.createElement("li");
-      li.textContent = x.t + " — " + x.n + " (" + (typeof x.c === "number" ? x.c + (x.c === 1 ? " صورة" : " صور") : x.c) + ")";
+      li.textContent = x.t + (x.n ? " — " + x.n : "") + " (" + (typeof x.c === "number" ? x.c + (x.c === 1 ? " صورة" : " صور") : x.c) + ")";
       $("hist").appendChild(li);
     }
   }

@@ -116,7 +116,9 @@ const XGD = (() => {
       const j = await peek({a: "list"});
       return (j.files || []).map(x => {
         let m = {}; try { m = JSON.parse(x.description || "{}"); } catch (e) {}
-        return {id: x.id, n: (m.n || "").trim(), d: m.d || "", fn: m.fn || x.name || "", at: m.at || x.createdTime || "", mime: x.mimeType || "", s: +x.size || 0};
+        let n = (m.n || "").trim();
+        if (n.startsWith("؟")) n = "⏳ من المركز — الاسم هيتقري من الأشعة";   // sent without a name: the clinic PC reads it
+        return {id: x.id, n, d: m.d || "", fn: m.fn || x.name || "", at: m.at || x.createdTime || "", mime: x.mimeType || "", s: +x.size || 0};
       }).filter(x => x.n);
     } catch (e) { return (S && S.cin) || []; }
   }
