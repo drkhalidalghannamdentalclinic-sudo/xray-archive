@@ -558,7 +558,7 @@ const WAIT_TXT = "⏳ من مركز الأشعة — هتتحفظ في الأر�
 const thSrc = f => gdImg(f) ? `src="${BLANK}" data-gd="${f[F.th]}"` : `src="${thUrl(f)}"`;
 const gdObs = "IntersectionObserver" in window ? new IntersectionObserver(es => {
   for (const e of es) if (e.isIntersecting) { gdObs.unobserve(e.target); gdLoad(e.target); }
-}, {rootMargin: "1500px"}) : null;
+}, {rootMargin: "3000px"}) : null;
 function gdLoad(im) {
   const id = im.dataset.gd; if (!id) return;
   delete im.dataset.gd;
@@ -653,8 +653,8 @@ ingest();
 let serverOK = false;
 const state = Object.assign({year: "all", q: "", sort: "name", origOn: true}, store.get("state", {}));
 state.q = ""; // don't restore old search text
-let shown = 60;
-const PAGE = 60;
+let shown = 5000;   // every patient at once (no waiting at the bottom of «الكل» for more to appear)
+const PAGE = 5000;
 
 /* ---------- list view ---------- */
 const el = {
