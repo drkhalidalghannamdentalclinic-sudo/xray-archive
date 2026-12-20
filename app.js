@@ -696,9 +696,11 @@ function filtered(ignoreYear) {
 
 function sorted(arr) {
   const a = arr.slice();
-  if (state.sort === "added") a.sort((x, y) => y.lastAdd.localeCompare(x.lastAdd) || y.last.localeCompare(x.last));
-  else if (state.sort === "new") a.sort((x, y) => y.last.localeCompare(x.last));
-  else if (state.sort === "old") a.sort((x, y) => x.last.localeCompare(y.last));
+  // the year folder comes first: the files' own dates are often the day they were copied (old years show as 2024/2026)
+  const yr = p => /^\d+$/.test(p.y) ? +p.y : 0;   // "periapicals" etc. at the end
+  if (state.sort === "added") a.sort((x, y) => y.lastAdd.localeCompare(x.lastAdd));   // the rest keep the years' order
+  else if (state.sort === "new") a.sort((x, y) => (yr(y) - yr(x)) || y.last.localeCompare(x.last));
+  else if (state.sort === "old") a.sort((x, y) => ((yr(x) || 1e9) - (yr(y) || 1e9)) || x.last.localeCompare(y.last));
   else if (state.sort === "files") a.sort((x, y) => y.f.length - x.f.length);
   return a; // default order from build = year desc, name
 }
