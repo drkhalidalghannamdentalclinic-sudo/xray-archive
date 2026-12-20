@@ -375,6 +375,110 @@ const XGD = (() => {
     return p;
   };
 
+  /* ---- keep EVERY picture on this device, so nothing is ever black / waiting to load:
+     1) all the small pictures, from the one thumbnails file, in a few big pieces;
+     2) the small pictures added since (one by one);
+     3) then the big pictures (opening an X-ray), from the base file in big pieces, while there is room.
+     Runs in the background; what is already kept is skipped, so later runs only fetch what is new. */
+  const IMGK = "https://xr.cache/img/";
+  let pf = null;
+  api.prefetch = onProg => {
+    if (pf) return pf;
+    pf = (async () => {
+      if (!S || S.stale || !tok()) return;
+      const c = await imgCache();
+      if (!c) return;
+      try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+      const have = new Set((await c.keys()).map(r => r.url.slice(IMGK.length)));
+      const ids = new Set(Object.keys(S.bimg));
+      for (const k of S.files.keys()) ids.add(k.replace(/\.[tp]$/, ""));
+      const total = ids.size;
+      let done = 0, pDone = 0, pTotal = 0;
+      const prog = (stage) => onProg && onProg({stage, done, total, pDone, pTotal});
+      const put = (key, blob) => c.put(IMGK + key, new Response(blob, {headers: {"Content-Type": "image/webp"}})).catch(() => {});
+      // big pieces of one file: [[key, start, length], …] -> kept in the cache
+      async function pieces(fileId, list, base, maxBytes) {
+        list.sort((a, b) => a[1] - b[1]);
+        const groups = [];
+        for (const e of list) {
+          const g = groups[groups.length - 1];
+          if (g && e[1] - g.end < 65536 && e[1] + e[2] - g.start <= maxBytes) { g.items.push(e); g.end = e[1] + e[2]; }
+          else groups.push({start: e[1], end: e[1] + e[2], items: [e]});
+        }
+        let gi = 0;
+        const worker = async () => {
+          while (gi < groups.length) {
+            const g = groups[gi++];
+            let buf;
+            for (let a = 0; a < 4 && !buf; a++) {
+              try { buf = await range(fileId, base + g.start, base + g.end - 1); }
+              catch (e) { if (e.auth) throw e; await new Promise(r => setTimeout(r, 1500 * (a + 1))); }
+            }
+            if (!buf) continue;
+            for (const [key, s, l] of g.items) {
+              await put(key, new Blob([buf.slice(s - g.start, s - g.start + l)], {type: "image/webp"}));
+              have.add(key);
+              if (key.endsWith(".t")) done++; else pDone++;
+            }
+            prog(key0(g));
+          }
+        };
+        const key0 = g => g.items[0][0].endsWith(".t") ? "t" : "p";
+        await Promise.all([worker(), worker()]);
+      }
+      for (const id of ids) if (have.has(id + ".t")) done++;
+      prog("t");
+      // 1) small pictures from the thumbnails file
+      const tb = S.I && S.I.tbase;
+      if (tb && done < total) {
+        const th = await cached("tbase:" + tb, async () => {
+          const head = new Uint8Array(await range(tb, 0, 11));
+          if (new TextDecoder().decode(head.slice(0, 8)) !== "XRPACK1\n") throw new Error("tbase");
+          const n = new DataView(head.buffer).getUint32(8, true);
+          const j = JSON.parse(new TextDecoder().decode(await range(tb, 12, 12 + n - 1)));
+          return {img: j.img, base0: 12 + n};
+        }).catch(() => null);
+        if (th) {
+          const list = [];
+          for (const id of ids) if (!have.has(id + ".t") && th.img[id]) list.push([id + ".t", th.img[id][0], th.img[id][1]]);
+          if (list.length) await pieces(tb, list, th.base0, 4 << 20);
+        }
+      }
+      // 2) the rest of the small pictures, one by one
+      const rest = [...ids].filter(id => !have.has(id + ".t"));
+      let ri = 0;
+      const one = async () => {
+        while (ri < rest.length) {
+          const id = rest[ri++];
+          try { await api.url(id, "t"); have.add(id + ".t"); done++; prog("t"); } catch (e) { if (e && e.auth) throw e; }
+        }
+      };
+      await Promise.all([one(), one(), one(), one()]);
+      prog("tdone");
+      // 3) the big pictures (opening an X-ray): from the base file, when the device has room for them
+      let room = true;
+      try {
+        if (navigator.storage && navigator.storage.estimate) {
+          const e = await navigator.storage.estimate();
+          room = !e.quota || e.quota - (e.usage || 0) > 600 * 1048576;
+        }
+      } catch (e) {}
+      if (room && S.base) {
+        const list = [];
+        for (const id in S.bimg) { const b = S.bimg[id]; if (b[1] && !have.has(id + ".p")) list.push([id + ".p", b[0], b[1]]); }
+        pTotal = list.length;
+        if (list.length) await pieces(S.base, list, S.base0, 8 << 20);
+        for (const k of S.files.keys()) {
+          if (!k.endsWith(".p")) continue;
+          const id = k.slice(0, -2);
+          if (!have.has(k)) { try { await api.url(id, "p"); } catch (e) { if (e && e.auth) throw e; } }
+        }
+      }
+      prog("all");
+    })().catch(() => {}).finally(() => { pf = null; });
+    return pf;
+  };
+
   /* ---- adding / removing (phones, tablets, any PC) */
   api.upload = async (meta, blob) => {
     meta = Object.assign({parents: [S.imgF]}, meta);
@@ -455,7 +559,7 @@ const WAIT_TXT = "⏳ من مركز الأشعة — هتتحفظ في الأر�
 const thSrc = f => gdImg(f) ? `src="${BLANK}" data-gd="${f[F.th]}"` : `src="${thUrl(f)}"`;
 const gdObs = "IntersectionObserver" in window ? new IntersectionObserver(es => {
   for (const e of es) if (e.isIntersecting) { gdObs.unobserve(e.target); gdLoad(e.target); }
-}, {rootMargin: "400px"}) : null;
+}, {rootMargin: "1500px"}) : null;
 function gdLoad(im) {
   const id = im.dataset.gd; if (!id) return;
   delete im.dataset.gd;
@@ -1266,7 +1370,7 @@ function openMerge(first) {
   const w = document.createElement("div"); w.id = "xmg";
   w.innerHTML = `<div class="bx"><h3>🔗 دمج مريضين في مريض واحد</h3>
 <div class="lb">المريض الأول</div><div data-k="0"></div>
-<div class="lb">المريض التاني (نفس المريض بس متسجل باسم مختلف)</div><div data-k="1"></div>
+<div class="lb">المريض التاني (نفس المريض بس متسجل باسم مختلف، في نفس السنة)</div><div data-k="1"></div>
 <div class="pick"></div><div class="er"></div>
 <div class="bt"><button class="go" disabled>ادمج</button><button class="no">إلغاء</button></div></div>`;
   document.body.appendChild(w);
@@ -1291,9 +1395,9 @@ function openMerge(first) {
     const inp = el.querySelector("input"), ls = el.querySelector(".ls");
     const fill = () => {
       const q = norm(inp.value.trim()), o = sel[1 - k];
-      let c = P.filter(p => p !== o && p.f.length);
+      let c = P.filter(p => p !== o && p.f.length && (!o || p.y === o.y));   // each year keeps its own patients: merging is within one year only
       if (q) c = c.filter(p => norm(p.n).includes(q) || q.split(/\s+/).every(t => norm(p.n).includes(t)));
-      if (o) c = c.map(p => [sim(p.n, o.n) + (p.y === o.y ? 0.05 : 0), p]).sort((a, b) => b[0] - a[0]).map(x => x[1]);
+      if (o) c = c.map(p => [sim(p.n, o.n), p]).sort((a, b) => b[0] - a[0]).map(x => x[1]);
       else if (!q) c = [];
       ls.innerHTML = c.slice(0, 8).map((p, i) => `<button type="button" class="it" data-i="${i}">${label(p)}</button>`).join("");
       const shown = c.slice(0, 8);
@@ -1312,9 +1416,10 @@ function openMerge(first) {
     go.onclick = async () => {
       const right = ns[+(pk.querySelector("input:checked") || {value: 0}).value];
       const a = sel[0], b = sel[1];
-      // every card of the wrong spelling (any year) moves to the right name; the right one stays as it is
+      // only this year: the card of the wrong spelling gets the right name; other years are left as they are
+      if (a.y !== b.y) { w.querySelector(".er").textContent = "الدمج بيبقى في نفس السنة بس — كل سنة بتفضل لوحدها."; return; }
       const wrong = [a, b].filter(p => norm(p.n) !== norm(right));
-      const cards = P.filter(p => wrong.some(x => norm(x.n) === norm(p.n) && (x.c || "") === (p.c || "")) && p.f.length);
+      const cards = P.filter(p => p.y === a.y && wrong.some(x => norm(x.n) === norm(p.n) && (x.c || "") === (p.c || "")) && p.f.length);
       if (!confirm(`«${a.n}» و«${b.n}» هيبقوا مريض واحد باسم «${right}».\n\nموافق؟`)) return;
       go.disabled = true; go.textContent = "⏳ بيدمج…";
       try {
@@ -1365,7 +1470,29 @@ if (GDON) {
     if (!V.viewer.hidden || document.getElementById("xma") || !navigator.onLine || !XGD.canTrySilent()) return updateMode();
     XGD.auth(false);
   };
-  const tick = () => { if (document.visibilityState === "visible") XGD.poll().then(updateMode); };
+  /* every picture kept on this device in the background (phones / tablets / other PCs), with a small progress note */
+  const pfBox = document.createElement("div");
+  pfBox.style.cssText = "position:fixed;bottom:10px;left:50%;transform:translateX(-50%);z-index:40;background:#1e3a8a;color:#fff;padding:7px 14px;border-radius:999px;font-size:.85rem;box-shadow:0 2px 10px #0006;direction:rtl;display:none;white-space:nowrap";
+  document.body.appendChild(pfBox);
+  const pfFoot = document.createElement("span"); el.foot.appendChild(pfFoot);
+  const prefetch = () => {
+    if (!GDRIVE || !navigator.onLine) return;
+    XGD.prefetch(s => {
+      if (s.stage === "t") {
+        pfBox.style.display = s.done < s.total ? "" : "none";
+        pfBox.textContent = `⏳ بيحمّل كل الصور على الجهاز: ${num(s.done)} من ${num(s.total)}`;
+      } else if (s.stage === "tdone") {
+        pfBox.style.display = "none";
+        if (!V.list.hidden) renderList(false);          // anything that showed ⚠ meanwhile
+      } else if (s.stage === "p") {
+        pfFoot.textContent = ` · الصور الكبيرة على الجهاز: ${num(s.pDone)} من ${num(s.pTotal)}`;
+      } else if (s.stage === "all") {
+        pfFoot.textContent = " · ✔ كل الصور متحملة على الجهاز";
+      }
+    });
+  };
+  setTimeout(prefetch, 1500);
+  const tick = () => { if (document.visibilityState === "visible") XGD.poll().then(updateMode).then(prefetch); };
   setInterval(tick, 60000);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;
