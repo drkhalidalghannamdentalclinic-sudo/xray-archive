@@ -269,6 +269,7 @@ const XGD = (() => {
   }
   api.data = local => merge(local || S.I.data);
   api.ignore = () => (S && S.I && S.I.ignore) || [];
+  api.notices = () => (S && S.I && S.I.notices) || null;   // the 🔔 list, made on the clinic PC
   api.stale = () => !S || !!S.stale;
   api.has = id => !!S && (id.startsWith("c:") || !!S.bimg[id] || S.files.has(id + ".t") || S.files.has(id + ".p"));
   api.dels = () => (S && S.dels) || [];
@@ -857,6 +858,7 @@ function applyData() {
   ingest();
   renderList(false);
   footText();
+  if (window.__bell) window.__bell();
   if (curP && !V.patient.hidden) { const id = curP.i; curP = null; if (byId[id]) showPatient(byId[id]); else location.hash = "#/"; }
 }
 function setQuality(txt, cls) { const q = $("#vquality"); q.textContent = txt; q.className = "chip " + (cls || ""); }
@@ -1197,6 +1199,7 @@ window.addEventListener("hashchange", route);
 
 /* ---------- boot ---------- */
 function updateMode() {
+  if (window.__bell) window.__bell();   // the 🔔 count (new notices come with every Drive check)
   el.mode.onclick = null; el.mode.style.cursor = "";
   if (appFresh) {   // a newer archive / app is waiting: the chip says so until the page reloads
     el.mode.textContent = "🔄 فيه جديد — دوس هنا"; el.mode.className = "chip warn"; el.mode.title = "";
@@ -1483,6 +1486,113 @@ async function probeImport() {
 }
 probeImport();
 setInterval(() => { if (!xiMode && document.visibilityState === "visible") probeImport(); }, 60000);
+/* ---------- 🔔 تنبيهات: what happened by itself (X-rays from the center / the sensor, names corrected,
+   moves, deletes, problems), written by the tool on the clinic PC. Phones get it inside index.json on Drive;
+   the clinic PC reads notices.js next to data.js. New ones (since this device last opened the list) are counted. */
+{
+  const bell = addBtn("bellX", "🔔 تنبيهات", "التنبيهات", document.querySelector("#listView .bar h1"));
+  bell.hidden = false;
+  bell.classList.add("bell");
+  const nst = document.createElement("style");
+  nst.textContent = `.addx.bell{background:#334155}.addx.bell.has{background:#b45309}.addx.bell .nb{display:inline-block;background:#ef4444;color:#fff;border-radius:99px;padding:0 7px;margin-inline-start:6px;font-size:.78rem;line-height:1.5}
+#xnt{position:fixed;inset:0;z-index:65;background:rgba(5,10,20,.75);display:flex;align-items:flex-start;justify-content:center;padding:max(10px,env(safe-area-inset-top)) 10px 20px}
+#xnt .bx{background:#111a2e;color:#e8edf7;width:min(560px,100%);max-height:calc(100vh - 30px);display:flex;flex-direction:column;border-radius:16px;box-shadow:0 10px 40px #0008;direction:rtl}
+#xnt .hd{display:flex;align-items:center;gap:8px;padding:14px 14px 10px;border-bottom:1px solid #22304d}#xnt .hd b{flex:1;font-size:1.1rem}
+#xnt .x{background:#1e293b;border:0;color:#cbd5e1;border-radius:99px;width:36px;height:36px;font-size:1.1rem;cursor:pointer}
+#xnt .ls{overflow:auto;padding:8px 10px 12px;display:flex;flex-direction:column;gap:6px}
+#xnt .it{display:block;width:100%;text-align:right;background:#16213a;border:1px solid #22304d;color:#e8edf7;border-radius:11px;padding:10px 12px;font-size:.95rem;line-height:1.6;font-family:inherit}
+#xnt button.it{cursor:pointer}#xnt button.it:hover{border-color:#3b82f6}
+#xnt .it.new{border-color:#b45309;background:#2a1d0b}#xnt .it.bad{border-color:#7f1d1d}
+#xnt .it small{display:block;color:#93a1bd;font-size:.8rem;margin-top:2px}#xnt .em{color:#93a1bd;text-align:center;padding:30px 10px}
+@media (max-width:520px){#listView .bar #bellX{order:0;flex:0 0 auto}}`;
+  document.head.appendChild(nst);
+  let local = null;   // notices.js on the clinic PC (fresher than the copy on Drive)
+  const onPC = !GDRIVE && !EMB && !PK && D && D.built && (location.protocol === "file:" || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname));
+  const readLocal = () => new Promise(res => {
+    const s = document.createElement("script");
+    s.src = "notices.js?t=" + Date.now();
+    s.onload = () => { if (Array.isArray(window.XNOTICES)) local = window.XNOTICES; s.remove(); res(); };
+    s.onerror = () => { s.remove(); res(); };
+    document.head.appendChild(s);
+  });
+  const list = () => local || (GDON && XGD.notices && XGD.notices()) || [];
+  const seen = () => +(store.get("nseen") || 0);
+  const by = {pc: " — من الكمبيوتر", phone: " — من الموبايل"};
+  const q = s => "«" + esc(s || "") + "»";
+  const cnt = c => (c > 1 ? num(c) + " " : "") + "أشعة";
+  function text(e) {
+    const x = e.x || {}, c = e.c || 1, who = by[x.by] || "";
+    switch (e.k) {
+      case "center": return `📥 وصلت ${cnt(c)} من مركز الأشعة لـ ${q(e.n)}` + (x.typed ? ` (المركز كتب ${q(x.typed)})` : "");
+      case "center_other": return `⚠️ المركز كتب ${q(x.typed)}، بس الاسم المكتوب على الأشعة ${q(e.n)} — اتحفظت ${cnt(c)} باسم ${q(e.n)}. لو غلط صحّحه بـ ✏️`;
+      case "center_noname": return `❓ وصلت ${cnt(c)} من المركز من غير اسم — اتحفظت في ${q(e.n)}. صحّح الاسم بـ ✏️`;
+      case "center_dup": return `♻️ المركز بعت ${cnt(c)} لـ ${q(e.n)} كانت موجودة قبل كده — ما اتضافتش تاني`;
+      case "center_err": return `❌ أشعة من المركز لـ ${q(e.n)} ما اتحفظتش: ${esc(x.err || "")}`;
+      case "sensor": return `🦷 اتضافت ${cnt(c)} سنسور لـ ${q(e.n)} في periapicals` + (x.pc ? ` (من جهاز ${esc(x.pc)})` : "");
+      case "sensor_err": return `❌ أشعة سنسور لـ ${q(e.n)} ما اتحفظتش: ${esc(x.err || "")}`;
+      case "added": return `➕ اتضافت ${cnt(c)} لـ ${q(e.n)}` + (x.src ? ` (من ${esc(x.src)})` : "");
+      case "moved": return `📦 اتنقلت ${cnt(c)} من ${q(x.frm)} لـ ${q(e.n)}${who}`;
+      case "renamed": return `✏️ اتغير اسم ${q(x.frm)} لـ ${q(e.n)} (${num(c)} ملف)${who}`;
+      case "deleted": return `🗑️ اتمسحت ${cnt(c)} من ${q(e.n)} (راحت سلة المحذوفات على الكمبيوتر)${who}`;
+      case "rebuild_err": return `⚠️ تحديث الأرشيف على الكمبيوتر خلص بخطأ: ${esc(x.err || "")}`;
+      case "drive_err": return `⚠️ رفع الأشعة على جوجل درايف وقف: ${esc(x.err || "")}`;
+      case "info": return "ℹ️ " + esc(x.t || "");
+      default: return esc(e.k);
+    }
+  }
+  const z = n => String(n).padStart(2, "0");
+  function when(at) {
+    const d = new Date(String(at).replace(" ", "T"));
+    if (isNaN(d)) return esc(at || "");
+    const now = new Date(), min = Math.round((now - d) / 60000);
+    const hm = num(z(d.getHours()) + ":" + z(d.getMinutes()));
+    const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    if (min < 1) return "دلوقتي";
+    if (min < 60) return `من ${num(min)} دقيقة`;
+    const dd = Math.round((day(now) - day(d)) / 86400000);
+    if (dd === 0) return "النهارده " + hm;
+    if (dd === 1) return "امبارح " + hm;
+    return num(d.getFullYear() + "-" + z(d.getMonth() + 1) + "-" + z(d.getDate())) + " " + hm;
+  }
+  const baseTitle = document.title;
+  function update() {
+    const L = list(), s = seen(), n = L.filter(e => (e.id || 0) > s).length;
+    bell.innerHTML = "🔔 تنبيهات" + (n ? `<span class="nb">${num(n)}</span>` : "");
+    bell.classList.toggle("has", n > 0);
+    bell.title = n ? `${num(n)} تنبيه جديد` : "التنبيهات";
+    document.title = (n ? `(${num(n)}) ` : "") + baseTitle.replace(/^\(\S+\) /, "");
+  }
+  function open() {
+    if (document.getElementById("xnt")) return;
+    const L = list(), s = seen();
+    const w = document.createElement("div"); w.id = "xnt";
+    w.innerHTML = `<div class="bx"><div class="hd"><b>🔔 التنبيهات</b><button type="button" class="x" aria-label="إغلاق">✕</button></div><div class="ls"></div></div>`;
+    const ls = w.querySelector(".ls");
+    if (!L.length) ls.innerHTML = `<div class="em">مفيش تنبيهات لسه. أي حاجة تحصل لوحدها (أشعة من المركز أو السنسور، تعديل اسم، نقل، مسح، مشكلة) هتظهر هنا.</div>`;
+    for (const e of L) {
+      const p = e.n ? (P.find(r => r.y === e.y && norm(r.n) === norm(e.n)) || P.find(r => norm(r.n) === norm(e.n))) : null;
+      const b = document.createElement(p ? "button" : "div");
+      if (p) b.type = "button";
+      b.className = "it" + ((e.id || 0) > s ? " new" : "") + (/_err$/.test(e.k) ? " bad" : "");
+      b.innerHTML = text(e) + `<small>${when(e.at)}${e.y && e.y !== "periapicals" ? " · " + num(e.y) : ""}${p ? " · افتح ←" : ""}</small>`;
+      if (p) b.onclick = () => { close(); location.hash = "#/p/" + p.i; };
+      ls.appendChild(b);
+    }
+    const close = () => { w.remove(); document.removeEventListener("keydown", esc_); };
+    const esc_ = ev => { if (ev.key === "Escape") close(); };
+    w.querySelector(".x").onclick = close;
+    w.addEventListener("click", ev => { if (ev.target === w) close(); });
+    document.addEventListener("keydown", esc_);
+    document.body.appendChild(w);
+    const top = L.reduce((m, e) => Math.max(m, e.id || 0), 0);
+    if (top > s) store.set("nseen", top);   // opened = read (the new ones stay marked until it is closed)
+    update();
+  }
+  bell.addEventListener("click", open);
+  window.__bell = update;
+  update();
+  if (onPC) { readLocal().then(update); setInterval(() => { if (document.visibilityState === "visible") readLocal().then(update); }, 60000); }
+}
 /* ---------- Google Drive: keep up to date, links in the footer ---------- */
 const footLink = (txt, fn) => {
   const a = document.createElement("a"); a.href = "#"; a.textContent = " · " + txt; a.style.color = "inherit";
