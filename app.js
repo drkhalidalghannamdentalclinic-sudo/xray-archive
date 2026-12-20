@@ -1529,7 +1529,7 @@ setInterval(() => { if (!xiMode && document.visibilityState === "visible") probe
       case "center_dup": return `♻️ المركز بعت ${cnt(c)} لـ ${q(e.n)} كانت موجودة قبل كده — ما اتضافتش تاني`;
       case "center_err": return `❌ أشعة من المركز لـ ${q(e.n)} ما اتحفظتش: ${esc(x.err || "")}`;
       case "sensor": return `🦷 اتضافت ${cnt(c)} سنسور لـ ${q(e.n)} في periapicals` + (x.pc ? ` (من جهاز ${esc(x.pc)})` : "");
-      case "sensor_err": return `❌ أشعة سنسور لـ ${q(e.n)} ما اتحفظتش: ${esc(x.err || "")}`;
+      case "sensor_err": return `❌ أشعة سنسور لـ ${q(e.n)}${x.when ? ` (اتصورت ${num(x.when)})` : ""} ما اتحفظتش: ${esc(x.err || "")}`;
       case "added": return `➕ اتضافت ${cnt(c)} لـ ${q(e.n)}` + (x.src ? ` (من ${esc(x.src)})` : "");
       case "moved": return `📦 اتنقلت ${cnt(c)} من ${q(x.frm)} لـ ${q(e.n)}${who}`;
       case "renamed": return `✏️ اتغير اسم ${q(x.frm)} لـ ${q(e.n)} (${num(c)} ملف)${who}`;
