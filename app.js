@@ -375,6 +375,19 @@ const XGD = (() => {
     return p;
   };
 
+  /* a picture's address only when it is already on this device (no download) */
+  api.kept = async (id, k) => {
+    const key = id + "." + k;
+    if (mem.has(key)) return mem.get(key).catch(() => "");
+    if (id.startsWith("c:")) return "";
+    const c = await imgCache();
+    const hit = c && await c.match("https://xr.cache/img/" + key);
+    if (!hit) return "";
+    const p = hit.blob().then(b => URL.createObjectURL(b));
+    mem.set(key, p);
+    return p;
+  };
+
   /* ---- keep EVERY picture on this device, so nothing is ever black / waiting to load:
      1) all the small pictures, from the one thumbnails file, in a few big pieces;
      2) the small pictures added since (one by one);
@@ -564,7 +577,17 @@ function gdLoad(im) {
   delete im.dataset.gd;
   XGD.url(id, "t").then(u => { im.src = u; }).catch(() => { im.alt = "⚠"; im.classList.add("gderr"); });
 }
-function hydrate(box) { if (GDON) box.querySelectorAll("img[data-gd]").forEach(im => gdObs ? gdObs.observe(im) : gdLoad(im)); }
+function hydrate(box) {
+  if (!GDON) return;
+  // a picture already kept on this device shows at once; only the others wait until they come near the screen
+  box.querySelectorAll("img[data-gd]").forEach(im => {
+    const id = im.dataset.gd;
+    XGD.kept(id, "t").then(u => {
+      if (u && im.dataset.gd === id) { delete im.dataset.gd; im.src = u; }
+      else if (im.dataset.gd) gdObs ? gdObs.observe(im) : gdLoad(im);
+    });
+  });
+}
 
 /* ---------- data prep ---------- */
 let P = D.patients;
