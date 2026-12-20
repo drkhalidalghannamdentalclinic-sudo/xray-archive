@@ -390,8 +390,8 @@ const XGD = (() => {
       if (!c) return;
       try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
       const have = new Set((await c.keys()).map(r => r.url.slice(IMGK.length)));
-      const ids = new Set(Object.keys(S.bimg));
-      for (const k of S.files.keys()) ids.add(k.replace(/\.[tp]$/, ""));
+      const ids = new Set();   // only pictures that are in the archive now (not ones deleted since)
+      for (const p of merge(S.I.data).patients) for (const f of p.f) if (f[7] && !String(f[7]).startsWith("c:") && api.has(f[7])) ids.add(f[7]);
       const total = ids.size;
       let done = 0, pDone = 0, pTotal = 0;
       const prog = (stage) => onProg && onProg({stage, done, total, pDone, pTotal});
@@ -465,13 +465,12 @@ const XGD = (() => {
       } catch (e) {}
       if (room && S.base) {
         const list = [];
-        for (const id in S.bimg) { const b = S.bimg[id]; if (b[1] && !have.has(id + ".p")) list.push([id + ".p", b[0], b[1]]); }
+        for (const id of ids) { const b = S.bimg[id]; if (b && b[1] && !have.has(id + ".p")) list.push([id + ".p", b[0], b[1]]); }
         pTotal = list.length;
         if (list.length) await pieces(S.base, list, S.base0, 8 << 20);
-        for (const k of S.files.keys()) {
-          if (!k.endsWith(".p")) continue;
-          const id = k.slice(0, -2);
-          if (!have.has(k)) { try { await api.url(id, "p"); } catch (e) { if (e && e.auth) throw e; } }
+        for (const id of ids) {
+          if (S.bimg[id] || have.has(id + ".p") || !S.files.has(id + ".p")) continue;
+          try { await api.url(id, "p"); } catch (e) { if (e && e.auth) throw e; }
         }
       }
       prog("all");
