@@ -95,14 +95,20 @@ html,body{max-width:100%;overflow-x:hidden}
 #listView,#patientView,.top,main{max-width:100vw}
 @media (max-width:520px){
   .top{padding-inline:10px}
+  #listView .top{position:relative}   /* search + years scroll away with the page (fixed, they would cover half the phone screen) */
+  .years button small{margin-inline-start:6px}
   /* phone: the title (and the Google Drive mark) on one line, the buttons on the next, all fitting */
   #listView .bar{gap:6px}
   #listView .bar h1{flex:1 1 auto;font-size:1.15rem}
   #listView .bar #mode{order:1}
   #listView .bar .addx{order:2;flex:1 1 0;padding:8px 6px;font-size:.85rem;text-align:center}
   #listView .bar::after{content:"";order:1;flex-basis:100%;height:0}
+  /* patient page: ← and the full name on one line, the buttons on the next */
   #patientView .bar{gap:6px}
-  #patientView .bar .addx{padding:7px 10px;font-size:.82rem}
+  #patientView .ptitle{flex:1 1 70%}
+  #patientView .ptitle h2{white-space:normal}
+  #patientView .bar::after{content:"";order:1;flex-basis:100%;height:0}
+  #patientView .bar .addx{order:2;flex:1 1 0;padding:8px 6px;font-size:.85rem;text-align:center}
   .years{gap:6px}
   .years button{padding:6px 10px;font-size:.85rem}
   .years button small{margin-inline-start:4px}
